@@ -13,8 +13,6 @@
 		8B0400000000000000000020 /* ObservationBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000001F /* ObservationBuilder.swift */; };
 		8B0400000000000000000022 /* OnnxRecommender.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000021 /* OnnxRecommender.swift */; };
 		8B0400000000000000000024 /* WaitTimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000023 /* WaitTimeService.swift */; };
-		8B0400000000000000000055 /* ForecastClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000054 /* ForecastClient.swift */; };
-		8B040000000000000000004E /* FuzzyMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004D /* FuzzyMatch.swift */; };
 		8B0400000000000000000026 /* GuestState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000025 /* GuestState.swift */; };
 		8B0400000000000000000028 /* ParkCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000027 /* ParkCatalog.swift */; };
 		8B040000000000000000002A /* Recommendation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000029 /* Recommendation.swift */; };
@@ -27,12 +25,14 @@
 		8B0400000000000000000040 /* PlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000003F /* PlanView.swift */; };
 		8B0400000000000000000042 /* RidesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000041 /* RidesView.swift */; };
 		8B0400000000000000000044 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000043 /* RootView.swift */; };
-		8B0400000000000000000053 /* ForecastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000052 /* ForecastsView.swift */; };
 		8B0400000000000000000046 /* ParkData.json in Resources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000045 /* ParkData.json */; };
 		8B0400000000000000000048 /* v2.json in Resources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000047 /* v2.json */; };
 		8B040000000000000000004A /* v2.onnx in Resources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000049 /* v2.onnx */; };
 		8B040000000000000000004C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004B /* PrivacyInfo.xcprivacy */; };
+		8B040000000000000000004E /* FuzzyMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004D /* FuzzyMatch.swift */; };
 		8B0400000000000000000050 /* AppLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004F /* AppLinks.swift */; };
+		8B0400000000000000000053 /* ForecastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000052 /* ForecastsView.swift */; };
+		8B0400000000000000000055 /* ForecastClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000054 /* ForecastClient.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -42,8 +42,6 @@
 		8B040000000000000000001F /* ObservationBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObservationBuilder.swift; sourceTree = "<group>"; };
 		8B0400000000000000000021 /* OnnxRecommender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnnxRecommender.swift; sourceTree = "<group>"; };
 		8B0400000000000000000023 /* WaitTimeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaitTimeService.swift; sourceTree = "<group>"; };
-		8B0400000000000000000054 /* ForecastClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastClient.swift; sourceTree = "<group>"; };
-		8B040000000000000000004D /* FuzzyMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuzzyMatch.swift; sourceTree = "<group>"; };
 		8B0400000000000000000025 /* GuestState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestState.swift; sourceTree = "<group>"; };
 		8B0400000000000000000027 /* ParkCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParkCatalog.swift; sourceTree = "<group>"; };
 		8B0400000000000000000029 /* Recommendation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recommendation.swift; sourceTree = "<group>"; };
@@ -56,12 +54,14 @@
 		8B040000000000000000003F /* PlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000041 /* RidesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RidesView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000043 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
-		8B0400000000000000000052 /* ForecastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastsView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000045 /* ParkData.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ParkData.json; sourceTree = "<group>"; };
 		8B0400000000000000000047 /* v2.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = v2.json; sourceTree = "<group>"; };
 		8B0400000000000000000049 /* v2.onnx */ = {isa = PBXFileReference; lastKnownFileType = text; path = v2.onnx; sourceTree = "<group>"; };
 		8B040000000000000000004B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		8B040000000000000000004D /* FuzzyMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuzzyMatch.swift; sourceTree = "<group>"; };
 		8B040000000000000000004F /* AppLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLinks.swift; sourceTree = "<group>"; };
+		8B0400000000000000000052 /* ForecastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastsView.swift; sourceTree = "<group>"; };
+		8B0400000000000000000054 /* ForecastClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastClient.swift; sourceTree = "<group>"; };
 		8B0400000000000000000056 /* ForecastConfig.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ForecastConfig.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -442,6 +442,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+				OMNIQUEUE_FORECAST_URL = "https://omniqueue-forecasts.onrender.com";
 				PRODUCT_BUNDLE_IDENTIFIER = app.omniqueue;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -478,6 +479,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+				OMNIQUEUE_FORECAST_URL = "https://omniqueue-forecasts.onrender.com";
 				PRODUCT_BUNDLE_IDENTIFIER = app.omniqueue;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
