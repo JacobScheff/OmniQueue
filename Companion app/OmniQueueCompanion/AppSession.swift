@@ -15,32 +15,14 @@ final class AppSession {
     var isRefreshingWaits = false
     var isPlanning = false
     var errorMessage: String?
-    var showDisclaimer = false
-    var appearance: Appearance = .system {
-        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: themeKey) }
-    }
     /// Basic = Skip/Low/Medium/High. Advanced = 0–100 per ride.
     var usesAdvancedPrefs = false
-
-    enum Appearance: String, CaseIterable {
-        case system, light, dark
-
-        var colorScheme: ColorScheme? {
-            switch self {
-            case .system: return nil
-            case .light: return .light
-            case .dark: return .dark
-            }
-        }
-    }
 
     private let store = StateStore()
     private let waits: WaitTimeService
     private var recommender: OnnxRecommender?
     private var planTask: Task<Void, Never>?
     private var didBoot = false
-    private let disclaimerKey = "omniqueue.companion.seenDisclaimer"
-    private let themeKey = "omniqueue.companion.theme"
     private let prefModeKey = "omniqueue.companion.prefMode"
 
     init() throws {
@@ -58,13 +40,10 @@ final class AppSession {
             error: nil
         )
         self.waits = WaitTimeService(catalog: catalog)
-        if let saved = UserDefaults.standard.string(forKey: themeKey),
-           let selection = Appearance(rawValue: saved) { appearance = selection }
         usesAdvancedPrefs = UserDefaults.standard.string(forKey: prefModeKey) == "advanced"
         if usesAdvancedPrefs, state.fillMissingScores() {
             persist()
         }
-        showDisclaimer = !UserDefaults.standard.bool(forKey: disclaimerKey)
     }
 
     var canUndo: Bool { !past.isEmpty }
@@ -117,11 +96,6 @@ final class AppSession {
         try await Task.detached(priority: .userInitiated) { [catalog] in
             try OnnxRecommender(catalog: catalog)
         }.value
-    }
-
-    func acknowledgeDisclaimer() {
-        UserDefaults.standard.set(true, forKey: disclaimerKey)
-        showDisclaimer = false
     }
 
     func setAdvancedPrefs(_ on: Bool) {

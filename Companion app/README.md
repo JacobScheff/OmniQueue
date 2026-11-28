@@ -1,6 +1,12 @@
 # OmniQueue Companion (iOS)
 
-OmniQueue has a native **Planner** for Disneyland and **Forecasts** for the ten parks in the Python wait-time lab. Planner uses the bundled v2 ONNX route model and keeps guest state on-device. Forecasts uses MapKit, Swift Charts, and the forecast service over HTTPS, with the selected operating day held in memory.
+OmniQueue opens to **Forecasts** for the ten parks in the Python wait-time lab. Forecasts uses MapKit, Swift Charts, and the forecast service over HTTPS, with the selected operating day held in memory. Switch to the **Planner** tab for the Disneyland itinerary. The bundled v2 ONNX route model and live Disneyland wait feed start when you open Planner. Guest state stays on-device, and planner settings are available under **Me**.
+
+### Future forecast-based planner
+
+The [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` is the reference for planning routes from time-varying forecasts. When replacing the ONNX planner, use the selected park’s forecast and match its attraction IDs to that park’s walk data. Keep park-specific preferences and visit history scoped to the park so adding new parks preserves existing Disneyland plans. The Planner tab is the entry point for that migration, and Forecasts already runs independently of the planner session.
+
+### Build
 
 Open `OmniQueueCompanion.xcodeproj` in a current Xcode release with the iOS 17+ deployment target, select a Development Team for signing, and resolve the ONNX Runtime Swift package. Set the target’s user-defined `OMNIQUEUE_FORECAST_URL` build setting to the service’s HTTPS base URL. The equivalent simulator build from this directory is:
 
@@ -43,9 +49,9 @@ In Xcode **Build Phases**, keep **Patch ONNX Runtime Info.plist** last (below **
 3. Export compliance: the project sets `ITSAppUsesNonExemptEncryption = NO` (HTTPS only). Answer the Connect questionnaire the same way if asked again.
 4. Review App Privacy responses and the privacy policy against the deployed service’s request logging and retention. Forecast requests contain park, date, and start time. Guest preferences and visit history stay in on-device `UserDefaults`.
 5. Age rating: no restricted content; travel utility.
-6. Show Planner and Forecasts in screenshots and describe the independent app in the listing.
+6. Lead with Forecasts in screenshots, include Planner, and describe the independent app in the listing.
 7. Suggested review notes:
 
-> OmniQueue is an independent app with a Disneyland day planner and wait-time forecasts for ten theme parks. There is no login. Open Planner to set ride preferences and Me to set your current location. Open Forecasts, choose a park, and use the timeline to explore recorded waits and predictions. Planner recommendations run on-device. Wait forecasts come from the OmniQueue forecast service.
+> OmniQueue is an independent app that opens to wait-time forecasts for ten theme parks. There is no login. Choose a park in Forecasts and use the timeline to explore recorded waits and predictions from the OmniQueue forecast service. Switch to Planner for Disneyland ride preferences and on-device recommendations. Set your current Disneyland location in Me.
 
 OmniQueue is not affiliated with, authorized by, or endorsed by The Walt Disney Company. Wait times are unofficial estimates powered by ThemeParks.wiki.

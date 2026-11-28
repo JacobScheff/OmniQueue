@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct DisclaimerSheet: View {
-    @Environment(AppSession.self) private var session
+    let onContinue: () -> Void
 
     var body: some View {
         NavigationStack {
@@ -10,9 +10,7 @@ struct DisclaimerSheet: View {
                     Text("OmniQueue is an independent app. Disney and the other park operators do not sponsor or endorse it.")
                     Text("Wait times and forecasts are unofficial estimates. Check the park’s own information for operating hours and attraction availability.")
                     Link("Powered by ThemeParks.wiki", destination: AppLinks.themeParksWiki)
-                    Button {
-                        session.acknowledgeDisclaimer()
-                    } label: {
+                    Button(action: onContinue) {
                         Text("Continue").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
