@@ -42,7 +42,7 @@ Public site URLs (also linked from the Me tab and the disclaimer):
 | Privacy Policy | https://www.jacobscheff.com/OmniQueue#privacy |
 | Support | https://www.jacobscheff.com/OmniQueue#support |
 
-Bundle ID: `app.omniqueue` · Display name: OmniQueue · Category: Travel · Version `1.0` / build `2` · iPhone, iOS 17+.
+Bundle ID: `app.omniqueue` · Display name: OmniQueue · Category: Travel · Version `2.0` / build `2` · iPhone, iOS 17+.
 
 A Run Script build phase stamps `MinimumOSVersion` into the bundled `onnxruntime.framework` Info.plist (the SPM XCFramework ships that key empty, which App Store Connect rejects as ITMS-90208). On signed builds, the phase reapplies Xcode’s signing identity to the framework after editing its plist and before Xcode signs the app. Set a build number higher than the last uploaded build before archiving.
 
