@@ -44,9 +44,7 @@ Public site URLs (also linked from the Me tab and the disclaimer):
 
 Bundle ID: `app.omniqueue` · Display name: OmniQueue · Category: Travel · Version `2.0` / build `2` · iPhone, iOS 17+.
 
-A Run Script build phase stamps `MinimumOSVersion` into the bundled `onnxruntime.framework` Info.plist (the SPM XCFramework ships that key empty, which App Store Connect rejects as ITMS-90208). On signed builds, the phase reapplies Xcode’s signing identity to the framework after editing its plist and before Xcode signs the app. Set a build number higher than the last uploaded build before archiving.
-
-In Xcode **Build Phases**, keep **Patch and Sign ONNX Runtime Frameworks** last (below **Embed Frameworks** if Xcode inserted that phase). In the Organizer archive, confirm `OmniQueueCompanion.app/Frameworks/onnxruntime.framework/Info.plist` has `MinimumOSVersion` = `17.0` before uploading.
+Set a build number higher than the last uploaded build before archiving. The app target links ONNX Runtime statically and skips Swift Package Manager’s automatic embedding of static binary frameworks. In the archive, confirm `onnxruntime.framework` is absent from the app’s `Frameworks` directory and the app dSYM UUID matches the app executable. The app dSYM includes the linked ONNX Runtime symbols.
 
 ### Before Archive → Upload
 

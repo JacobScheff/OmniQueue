@@ -190,7 +190,6 @@
 				8B0400000000000000000004 /* Sources */,
 				8B0400000000000000000005 /* Frameworks */,
 				8B0400000000000000000006 /* Resources */,
-				8B0400000000000000000051 /* Patch and Sign ONNX Runtime Frameworks */,
 			);
 			buildRules = (
 			);
@@ -254,28 +253,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		8B0400000000000000000051 /* Patch and Sign ONNX Runtime Frameworks */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Patch and Sign ONNX Runtime Frameworks";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"${SRCROOT}/scripts/patch_embedded_framework_plists.sh\"\n";
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		8B0400000000000000000004 /* Sources */ = {
@@ -434,7 +411,6 @@
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = TM388UHN9N;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = OmniQueueCompanion/ForecastConfig.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = OmniQueue;
@@ -450,6 +426,7 @@
 				);
 				MARKETING_VERSION = 2.0;
 				OMNIQUEUE_FORECAST_URL = "https://omniqueue-forecasts.onrender.com";
+				PACKAGE_SKIP_AUTO_EMBEDDING_STATIC_BINARY_FRAMEWORKS = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = app.omniqueue;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -470,7 +447,6 @@
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = TM388UHN9N;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = OmniQueueCompanion/ForecastConfig.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = OmniQueue;
@@ -486,6 +462,7 @@
 				);
 				MARKETING_VERSION = 2.0;
 				OMNIQUEUE_FORECAST_URL = "https://omniqueue-forecasts.onrender.com";
+				PACKAGE_SKIP_AUTO_EMBEDDING_STATIC_BINARY_FRAMEWORKS = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = app.omniqueue;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
