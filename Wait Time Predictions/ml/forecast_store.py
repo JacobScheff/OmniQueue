@@ -33,6 +33,13 @@ def forecast_firestore(project=None):
     return firestore.Client(project=forecast_project(project), credentials=credentials)
 
 
+def _publication_records(db, slugs, fields):
+    collection = db.collection(FORECAST_PARKS)
+    records = db.get_all([collection.document(slug) for slug in slugs],
+                         field_paths=fields, retry=None, timeout=5)
+    return {record.id: record.to_dict() or {} for record in records}
+
+
 def published_models(slugs):
     """Read all selected park activations in one Firestore request."""
     from google.api_core.exceptions import GoogleAPIError
@@ -43,12 +50,8 @@ def published_models(slugs):
     try:
         db = forecast_firestore(status["project"])
         status["project"] = db.project
-        collection = db.collection(FORECAST_PARKS)
-        records = db.get_all([collection.document(slug) for slug in slugs],
-                             field_paths=["active_model", "previous_model", "activated_at"],
-                             retry=None, timeout=5)
-        status["parks"] = {record.id: publication_summary(record.to_dict() or {})
-                           for record in records}
+        records = _publication_records(db, slugs, ["active_model", "previous_model", "activated_at"])
+        status["parks"] = {slug: publication_summary(record) for slug, record in records.items()}
     except (GoogleAuthError, OSError, ValueError):
         status["error"] = "Configure Google Application Default Credentials to check published models."
     except GoogleAPIError:
@@ -139,6 +142,11 @@ class ForecastStore:
         value = self.park(slug).get(timeout=5).to_dict()
         model = value.get("active_model") if value else None
         return model if model and "checkpoint_bytes" in model else None
+
+    def active_models(self, slugs):
+        """Read full active manifests, including invalid manifests for error reporting."""
+        records = _publication_records(self.db, slugs, ["active_model"])
+        return {slug: record.get("active_model") for slug, record in records.items()}
 
     def activate(self, slug, manifest):
         from google.cloud.firestore import SERVER_TIMESTAMP, transactional

@@ -249,7 +249,11 @@ class ModelStudioTests(unittest.TestCase):
         save_dataset(self.settings.DATASET, dataset)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         self.lab.action({"park": "epcot", "action": "test", "model": first})
-        self.finish()
+        status = self.finish()
+        self.assertEqual((status["current"], status["total"]), (1, 1))
+        evaluation_log = self.lab.log("epcot").decode("utf-8")
+        self.assertIn("1/1 days", evaluation_log)
+        self.assertNotIn("Test progress", evaluation_log)
         report = self.lab.report("epcot", first)["report"]
         self.assertEqual(report["dates"], checkpoint["test_dates"])
         self.assertNotIn("2026-11-07", report["dates"])

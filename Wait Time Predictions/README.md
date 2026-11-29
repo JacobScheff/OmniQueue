@@ -129,11 +129,17 @@ Each checkpoint is written to a `.pt.tmp` file before replacing its destination.
 python ml/train.py
 ```
 
-Evaluate the saved checkpoint on its held-out test days:
+Evaluate the active published checkpoint for every park on its held-out test days:
 
 ```powershell
-python ml/test.py
+python ml/test.py --output published-test-results.json
 ```
+
+The evaluator reads and verifies the published checkpoints from Firestore using the same project and credentials as model publication. Each park uses its local `data/<park>/waits.json.gz` dataset. The run logs parks with no published model as skipped. A checkpoint download, dataset, or evaluation error is reported for the affected park, and the command exits with a nonzero status after evaluating the other parks. The optional JSON report includes each park's status and the evaluated model's name, version, checksum, and metrics.
+
+The terminal shows one progress bar per park, measured in completed test days. Redirected output saves one progress line per park. After the run, the evaluator prints the full results for each successful park and the overall accuracy at each horizon. Overall accuracy divides the total correct predictions by the total scored predictions across evaluated parks. The JSON report includes those pooled counts and accuracies.
+
+Use `--park epcot` to evaluate only EPCOT's published model. Use `--park epcot --checkpoint path/to/best.pt` to evaluate a local checkpoint, such as a run you have just trained.
 
 The evaluator uses the exact test dates saved in the checkpoint, even after the dataset grows or split settings change. It verifies that test dates overlap neither training nor validation and evaluates without updating the model. Older checkpoints without saved holdouts require retraining before testing. Missing saved test days raise an error instead of silently changing the test set.
 

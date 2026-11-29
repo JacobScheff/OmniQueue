@@ -1,7 +1,12 @@
-"""Evaluate direct or autoregressive forecasts on held-out operating days."""
+"""Evaluate published park models on their held-out operating days."""
 
+import io
+import json
+import os
 import sys
+import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import torch
@@ -19,8 +24,48 @@ from ml.model import build_model, select_device
 from ml.availability import (
     FORECAST_POLICY_VERSION, advance_ages, decode_availability, decode_availability_sequence,
 )
+from ml.forecast_store import ForecastStore
+from ml.parks import PARKS, get_park, settings_for
 
 HORIZON_MINUTES = (5, 15, 30, 60, 120, 240, 360, 480, 600)
+
+
+class ParkProgress:
+    def __init__(self, park_name, *, log_updates=False):
+        self.park_name = park_name
+        self.log_updates = log_updates
+        self.stream = sys.stdout
+        self.interactive = self.stream.isatty() and not log_updates
+        self.completed = self.total = self.line_width = 0
+
+    def __enter__(self):
+        if self.interactive:
+            self.draw(f"{self.park_name}  Preparing evaluation")
+        return self.update
+
+    def __exit__(self, error_type, *_):
+        if self.total or self.interactive:
+            status = "  Failed" if error_type else ""
+            self.draw(f"{self.bar()}{status}", final=True)
+
+    def update(self, completed, total):
+        self.completed, self.total = completed, total
+        if self.log_updates:
+            print(f"Test progress {completed}/{total}", file=self.stream, flush=True)
+        elif self.interactive:
+            self.draw(self.bar())
+
+    def bar(self):
+        if not self.total:
+            return self.park_name
+        filled = 18 * self.completed // self.total
+        return f"{self.park_name}  [{'#' * filled}{'-' * (18 - filled)}]  {self.completed}/{self.total} days"
+
+    def draw(self, line, *, final=False):
+        if self.interactive:
+            self.line_width = max(self.line_width, len(line))
+            line = "\r" + line.ljust(self.line_width)
+        print(line, file=self.stream, end="\n" if final else "", flush=True)
 
 
 def empty_transitions():
@@ -363,29 +408,51 @@ def print_horizon(minutes, result):
           f"numeric pairs {stats['count']:,}/{stats['actual_numeric_wait_count']:,}", flush=True)
 
 
-def print_transitions(totals):
-    print(f"\nClosure/reopening timing (next transition per ride/forecast origin, up to {horizon_label(max(HORIZON_MINUTES))}; "
-          "DOWN or CLOSED = unavailable):", flush=True)
+def summarize_transitions(totals):
     results = {}
     for name, counts in totals.items():
-        stats = summarize_wait_errors(counts["errors"])
         exact = sum(error == 0 for error in counts["errors"])
-        accuracy = exact / counts["actual_events"] if counts["actual_events"] else None
         results[name] = {key: value for key, value in counts.items() if key != "errors"}
-        results[name].update(exact_events=exact, accuracy=accuracy, timing_errors=stats)
+        results[name].update(exact_events=exact,
+                             accuracy=exact / counts["actual_events"] if counts["actual_events"] else None,
+                             timing_errors=summarize_wait_errors(counts["errors"]))
+    return results
+
+
+def print_transitions(results):
+    print(f"\nClosure/reopening timing (next transition per ride/forecast origin, up to {horizon_label(max(HORIZON_MINUTES))}; "
+          "DOWN or CLOSED = unavailable):", flush=True)
+    for name, counts in results.items():
+        accuracy, stats = counts["accuracy"], counts["timing_errors"]
         accuracy_text = f"{accuracy:.1%}" if accuracy is not None else "N/A"
         timing = (f"timing MAE {stats['absolute_minutes']['mean']:.2f} min | "
                   f"bias {stats['signed_minutes']['mean']:+.2f} min" if stats["count"] else
                   "timing MAE N/A | bias N/A")
-        print(f"  {name.capitalize()}: exact {accuracy_text} ({exact:,}/{counts['actual_events']:,}) | "
+        print(f"  {name.capitalize()}: exact {accuracy_text} ({counts['exact_events']:,}/{counts['actual_events']:,}) | "
               f"{timing} | matched {counts['matched_events']:,}/{counts['actual_events']:,} | "
               f"missed {counts['missed_events']:,} | false alarms {counts['false_alarms']:,}", flush=True)
     print("Timing errors use matched next transitions; positive bias = late, negative = early. "
           "Unknown/refurbishment/interpolated observations and session breaks end timing coverage.", flush=True)
-    return results
 
 
-def evaluate(settings=config):
+def print_test_results(result):
+    dates = result["dates"]
+    print(f"Test: {len(dates)} held-out days ({', '.join(dates)})", flush=True)
+    print(f"{result['forecast_strategy']} forecasts from every eligible five-minute origin; "
+          "only observations at or before each origin enter its forecast.", flush=True)
+    if batches := result["parallel_evaluation"]:
+        print(f"Parallel evaluation: up to {batches['days']} days, {batches['origins']} forecast origins "
+              f"and {batches['leads']} future leads per model query.", flush=True)
+    for minutes, horizon in result["horizons"].items():
+        print_horizon(minutes, horizon)
+    print("Accuracy scores wait/overflow and DOWN tokens. Minute errors require two numeric wait tokens "
+          "(0-300 min); numeric pairs shows coverage of actual numeric waits. "
+          "Forecasts stop at session breaks and the end of each day.", flush=True)
+    print_transitions(result["transitions"])
+    print(f"Test completed in {result['elapsed_seconds']:.1f}s", flush=True)
+
+
+def evaluate(settings=config, *, checkpoint_source=None, progress=None, show_results=True):
     if settings.BATCH_SIZE < 1:
         raise ValueError("BATCH_SIZE must be positive")
     day_batch_size = getattr(settings, "TEST_DAY_BATCH_SIZE", config.TEST_DAY_BATCH_SIZE)
@@ -394,11 +461,10 @@ def evaluate(settings=config):
         raise ValueError("Evaluation day and horizon batch sizes must be positive")
     started = time.perf_counter()
     device = select_device(settings.DEVICE)
-    checkpoint = torch.load(settings.CHECKPOINT, map_location=device, weights_only=True)
-    if hasattr(settings, "PARK"):
-        from ml.parks import get_park
-        if checkpoint.get("park_id") != get_park(settings.PARK).id:
-            raise ValueError("Checkpoint belongs to a different park")
+    source = settings.CHECKPOINT if checkpoint_source is None else checkpoint_source
+    checkpoint = torch.load(source, map_location=device, weights_only=True)
+    if hasattr(settings, "PARK") and checkpoint.get("park_id") != get_park(settings.PARK).id:
+        raise ValueError("Checkpoint belongs to a different park")
     if checkpoint.get("version") != 1 or checkpoint.get("token_labels") != TOKEN_LABELS:
         raise ValueError("Unsupported checkpoint or token vocabulary")
     validate_checkpoint_rides(checkpoint["rides"])
@@ -424,27 +490,23 @@ def evaluate(settings=config):
         raise ValueError("Every saved test day needs at least two snapshots")
     model = build_model(**checkpoint["model_config"]).to(device)
     model.load_state_dict(checkpoint["model_state"])
-    print(f"Test: {len(dates)} held-out days ({', '.join(dates)})", flush=True)
     strategy = "Direct multi-horizon" if hasattr(model, "horizon_logits") else "Autoregressive greedy"
-    print(f"{strategy} forecasts from every eligible five-minute origin; "
-          "only observations at or before each origin enter its forecast.", flush=True)
+    parallel = None
     if hasattr(model, "forecast_probabilities"):
-        print(f"Parallel evaluation: up to {day_batch_size} days, {settings.BATCH_SIZE} forecast origins "
-              f"and {horizon_batch_size} future leads per model query.", flush=True)
+        parallel = {"days": day_batch_size, "origins": settings.BATCH_SIZE, "leads": horizon_batch_size}
     else:
         day_batch_size = 1
     transitions = empty_transitions()
     totals = {minutes: {"correct": 0, "scored": 0, "forecasts": 0, "numeric_actual": 0, "errors": []}
               for minutes in HORIZON_MINUTES}
+    if progress is not None:
+        progress(0, len(dates))
     for start in range(0, len(dates), day_batch_size):
         selected_dates = dates[start:start + day_batch_size]
-        print(f"Evaluating test days {start + 1}-{start + len(selected_dates)}/{len(dates)} together", flush=True)
         batches = forecast_days(model, [modeling_day(dataset["days"][key]) for key in selected_dates],
                                 checkpoint["rides"], device, settings.BATCH_SIZE,
                                 horizon_batch_size=horizon_batch_size)
-        for offset, (forecasts, events) in enumerate(batches, 1):
-            key = selected_dates[offset - 1]
-            print(f"Evaluating test day {start + offset}/{len(dates)}: {key} (complete)", flush=True)
+        for forecasts, events in batches:
             for name, values in events.items():
                 for field, value in values.items():
                     if field == "errors":
@@ -459,73 +521,163 @@ def evaluate(settings=config):
                 total["forecasts"] += len(origins)
                 total["numeric_actual"] += ((targets >= 0) & (targets < OVERFLOW)).sum().item()
                 total["errors"].append(numeric_wait_errors(predictions, targets))
+        if progress is not None:
+            progress(start + len(selected_dates), len(dates))
     results = {}
     for minutes, total in totals.items():
         wait_errors = summarize_wait_errors(torch.cat(total["errors"]) if total["errors"] else [])
         wait_errors["actual_numeric_wait_count"] = total["numeric_actual"]
         results[minutes] = {
             "accuracy": total["correct"] / total["scored"] if total["scored"] else None,
-            "scored_targets": total["scored"], "forecast_count": total["forecasts"], "wait_errors": wait_errors,
+            "correct_targets": total["correct"], "scored_targets": total["scored"],
+            "forecast_count": total["forecasts"], "wait_errors": wait_errors,
         }
-        print_horizon(minutes, results[minutes])
-    print("Accuracy scores wait/overflow and DOWN tokens. Minute errors require two numeric wait tokens "
-          "(0-300 min); numeric pairs shows coverage of actual numeric waits. "
-          "Forecasts stop at session breaks and the end of each day.", flush=True)
-    transitions = print_transitions(transitions)
-    print(f"Test completed in {time.perf_counter() - started:.1f}s", flush=True)
-    return {"forecast_policy_version": FORECAST_POLICY_VERSION,
-            "dates": dates, "horizons": results, "transitions": transitions}
+    result = {"forecast_policy_version": FORECAST_POLICY_VERSION, "dates": dates,
+              "horizons": results, "transitions": summarize_transitions(transitions),
+              "forecast_strategy": strategy, "parallel_evaluation": parallel,
+              "elapsed_seconds": time.perf_counter() - started}
+    if show_results:
+        print_test_results(result)
+    return result
+
+
+def write_report(path, report):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+            json.dump(report, target, allow_nan=False)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    print(f"Test report saved to {path}", flush=True)
+
+
+def evaluate_local(settings, output, *, log_progress=False):
+    evaluated_stat = settings.CHECKPOINT.stat()
+    with ParkProgress(PARKS[settings.PARK].name, log_updates=log_progress) as progress:
+        results = evaluate(settings, progress=progress, show_results=False)
+    print_test_results(results)
+    if output:
+        stat = settings.CHECKPOINT.stat()
+        if (stat.st_mtime_ns, stat.st_size) != (evaluated_stat.st_mtime_ns, evaluated_stat.st_size):
+            raise ValueError("The model changed during testing. Run the test again for the saved model.")
+        write_report(output, {"version": 1, "park_id": settings.PARK_ID,
+                              "evaluated_at": datetime.now(timezone.utc).isoformat(),
+                              "checkpoint_mtime_ns": stat.st_mtime_ns, "checkpoint_size": stat.st_size,
+                              **results})
+
+
+def evaluate_published(parks, **overrides):
+    from google.api_core.exceptions import GoogleAPIError
+    from google.auth.exceptions import GoogleAuthError
+
+    try:
+        store = ForecastStore()
+        try:
+            manifests = store.active_models(parks)
+            reports = {}
+            for slug in parks:
+                park = PARKS[slug]
+                report = reports[slug] = {"park_id": park.id}
+                try:
+                    manifest = manifests[slug]
+                    if manifest is None:
+                        reason = "No published model"
+                        print(f"{slug}: Skipped because no published model exists.", flush=True)
+                        report.update(status="skipped", reason=reason)
+                        continue
+                    report.update(model_name=manifest["name"], model_version=manifest["version"],
+                                  checkpoint_sha256=manifest["sha256"])
+                    with ParkProgress(park.name) as progress:
+                        data = store.read_checkpoint(slug, manifest)
+                        if data is None:
+                            raise ValueError("Published checkpoint is missing or failed checksum verification")
+                        settings = settings_for(park, migrate=False, **overrides)
+                        with io.BytesIO(data) as checkpoint:
+                            result = evaluate(settings, checkpoint_source=checkpoint, progress=progress, show_results=False)
+                        report.update(result, status="evaluated")
+                except Exception as error:
+                    # A download, dataset, or inference failure for one park must not stop the batch.
+                    message = f"{type(error).__name__}: {error}"
+                    print(f"{slug}: Evaluation failed. {message}", file=sys.stderr, flush=True)
+                    report.update(status="failed", error=message)
+            return reports
+        finally:
+            store.db.close()
+    except (GoogleAPIError, GoogleAuthError) as error:
+        raise ValueError(f"Could not read published models from Firestore: {error}") from error
+
+
+def overall_accuracy(reports):
+    evaluated = [report for report in reports.values() if report["status"] == "evaluated"]
+    horizons = {}
+    if evaluated:
+        for minutes in HORIZON_MINUTES:
+            results = [report["horizons"][minutes] for report in evaluated]
+            correct = sum(result["correct_targets"] for result in results)
+            scored = sum(result["scored_targets"] for result in results)
+            horizons[minutes] = {"accuracy": correct / scored if scored else None,
+                                 "correct_targets": correct, "scored_targets": scored}
+    return {"evaluated_parks": len(evaluated), "horizons": horizons}
+
+
+def print_published_results(reports, overall):
+    for slug, report in reports.items():
+        if report["status"] == "evaluated":
+            print(f"\n{PARKS[slug].name} | {report['model_name']} ({report['model_version']})", flush=True)
+            print_test_results(report)
+    if overall["evaluated_parks"] > 1:
+        print(f"\nOverall accuracy across {overall['evaluated_parks']} parks", flush=True)
+        for minutes, result in overall["horizons"].items():
+            accuracy = f"{result['accuracy']:.1%}" if result["accuracy"] is not None else "N/A"
+            print(f"{horizon_label(minutes):>10}: accuracy {accuracy} | "
+                  f"{result['correct_targets']:,}/{result['scored_targets']:,} scored targets", flush=True)
 
 
 def main():
     import argparse
-    from ml.parks import PARKS, settings_for
+
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--park", choices=PARKS, default=config.PARK)
+    parser.add_argument("--park", choices=PARKS, help="Limit published evaluation to one park")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default=config.DEVICE)
-    parser.add_argument("--checkpoint", type=Path, help="Evaluate this saved model's own test dates")
-    parser.add_argument("--dataset", type=Path)
+    parser.add_argument("--checkpoint", type=Path, help="Evaluate a local checkpoint (defaults to the configured park)")
+    parser.add_argument("--dataset", type=Path, help="Override the dataset for a single park")
     parser.add_argument("--output", type=Path, help="Save test metrics as JSON")
+    parser.add_argument("--log-progress", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--day-batch-size", type=int, default=config.TEST_DAY_BATCH_SIZE,
                         help="Maximum independent days encoded together")
     parser.add_argument("--horizon-batch-size", type=int, default=config.TEST_HORIZON_BATCH_SIZE,
                         help="Maximum direct future leads per model query")
     args = parser.parse_args()
+    if args.dataset and not (args.park or args.checkpoint):
+        parser.error("--dataset requires --park or --checkpoint")
+    overrides = {"DEVICE": args.device, "TEST_DAY_BATCH_SIZE": args.day_batch_size,
+                 "TEST_HORIZON_BATCH_SIZE": args.horizon_batch_size}
+    if args.dataset:
+        overrides["DATASET"] = args.dataset.resolve()
     try:
-        settings = settings_for(args.park, DEVICE=args.device, TEST_DAY_BATCH_SIZE=args.day_batch_size,
-                                TEST_HORIZON_BATCH_SIZE=args.horizon_batch_size)
         if args.checkpoint:
-            settings.CHECKPOINT = args.checkpoint.resolve()
-        if args.dataset:
-            settings.DATASET = args.dataset.resolve()
-        evaluated_stat = settings.CHECKPOINT.stat()
-        results = evaluate(settings)
-        if args.output:
-            import json
-            import os
-            import tempfile
-            from datetime import datetime, timezone
+            settings = settings_for(args.park or config.PARK, CHECKPOINT=args.checkpoint.resolve(), **overrides)
+            evaluate_local(settings, args.output, log_progress=args.log_progress)
+            return 0
 
-            stat = settings.CHECKPOINT.stat()
-            if (stat.st_mtime_ns, stat.st_size) != (evaluated_stat.st_mtime_ns, evaluated_stat.st_size):
-                raise ValueError("The model changed during testing. Run the test again for the saved model.")
-            report = {"version": 1, "park_id": settings.PARK_ID,
-                      "evaluated_at": datetime.now(timezone.utc).isoformat(),
-                      "checkpoint_mtime_ns": stat.st_mtime_ns, "checkpoint_size": stat.st_size,
-                      **results}
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(dir=args.output.parent, suffix=".tmp")
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as target:
-                    json.dump(report, target, allow_nan=False)
-                os.replace(temporary, args.output)
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
-            print(f"Test report saved to {args.output}", flush=True)
-    except (ValueError, KeyError, FileNotFoundError) as error:
+        parks = (args.park,) if args.park else tuple(PARKS)
+        reports = evaluate_published(parks, **overrides)
+        overall = overall_accuracy(reports)
+        print_published_results(reports, overall)
+        if args.output:
+            write_report(args.output, {"version": 1, "evaluated_at": datetime.now(timezone.utc).isoformat(),
+                                       "parks": reports, "overall": overall})
+        evaluated = overall["evaluated_parks"]
+        skipped = sum(report["status"] == "skipped" for report in reports.values())
+        failed = len(reports) - evaluated - skipped
+        print(f"Published model evaluation: {evaluated} evaluated, {skipped} skipped, {failed} failed.", flush=True)
+        return 1 if failed else 0
+    except (ValueError, KeyError, OSError) as error:
         raise SystemExit(str(error)) from error
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

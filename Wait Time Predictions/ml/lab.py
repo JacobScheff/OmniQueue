@@ -264,7 +264,8 @@ class ParkLab:
                     raise ValueError(summary["error"])
                 name = summary["name"]
                 command += ["--device", self.device, "--checkpoint", str(checkpoint_path),
-                            "--dataset", str(app.settings.DATASET), "--output", str(checkpoint_path.with_suffix(".test.json"))]
+                            "--dataset", str(app.settings.DATASET), "--output", str(checkpoint_path.with_suffix(".test.json")),
+                            "--log-progress"]
             elif action == "rebuild":
                 command += ["--refresh"]
             elif action == "live":
@@ -297,16 +298,17 @@ class ParkLab:
                     if task.get("_cancel") and task["_cancel"].is_set():
                         self._stop_process(process)
                 for line in process.stdout:
+                    if task["action"] == "test" and (progress := re.fullmatch(r"Test progress (\d+)/(\d+)\s*", line)):
+                        with self.lock:
+                            task.update(current=int(progress[1]), total=int(progress[2]))
+                        continue
                     log.write(line)
                     log.flush()
                     with self.lock:
                         task["log"].append(line.rstrip())
                         epoch = re.search(r"^Epoch\s+(\d+):", line)
-                        test_day = re.search(r"Evaluating test day (\d+)/(\d+)", line)
                         if epoch:
                             task["current"] = int(epoch[1])
-                        if test_day:
-                            task.update(current=int(test_day[1]), total=int(test_day[2]))
                         if task["action"] == "live-all":
                             progress = re.search(r"Live refresh progress: (\d+)/(\d+)", line)
                             if progress:

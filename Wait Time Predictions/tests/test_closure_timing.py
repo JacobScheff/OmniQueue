@@ -9,7 +9,7 @@ import torch
 
 from ml.data import CLOSED, DOWN, MISSING, OVERFLOW, REFURBISHMENT, UNKNOWN, VOCAB_SIZE
 from ml.model import WaitPredictor
-from ml.test import empty_transitions, forecast_day, print_transitions, score_transitions
+from ml.test import empty_transitions, forecast_day, print_transitions, score_transitions, summarize_transitions
 
 
 class TransitionPredictor(WaitPredictor):
@@ -98,9 +98,10 @@ class ClosureTimingTests(unittest.TestCase):
 
     def test_footer_reports_coverage_and_timing_with_explicit_empty_results(self):
         totals = self.score(1, [1, DOWN, 2], [DOWN, DOWN, 2])
+        result = summarize_transitions(totals)
         output = io.StringIO()
         with redirect_stdout(output):
-            result = print_transitions(totals)
+            print_transitions(result)
         self.assertIn("Closing: exact 0.0% (0/1) | timing MAE 5.00 min | bias +5.00 min", output.getvalue())
         self.assertIn("Reopening: exact N/A (0/0) | timing MAE N/A | bias N/A", output.getvalue())
         self.assertEqual(result["closing"]["accuracy"], 0.)
