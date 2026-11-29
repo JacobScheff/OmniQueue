@@ -184,7 +184,7 @@
 				8B0400000000000000000004 /* Sources */,
 				8B0400000000000000000005 /* Frameworks */,
 				8B0400000000000000000006 /* Resources */,
-				8B0400000000000000000051 /* Patch ONNX Runtime Info.plist */,
+				8B0400000000000000000051 /* Patch and Sign ONNX Runtime Frameworks */,
 			);
 			buildRules = (
 			);
@@ -223,7 +223,7 @@
 			);
 			mainGroup = 8B0400000000000000000007;
 			packageReferences = (
-				8B040000000000000000001A /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */,
+				8B040000000000000000001A /* XCLocalSwiftPackageReference "Vendor/ONNXRuntime" */,
 			);
 			productRefGroup = 8B0400000000000000000008 /* Products */;
 			projectDirPath = "";
@@ -250,7 +250,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		8B0400000000000000000051 /* Patch ONNX Runtime Info.plist */ = {
+		8B0400000000000000000051 /* Patch and Sign ONNX Runtime Frameworks */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
@@ -260,7 +260,7 @@
 			);
 			inputPaths = (
 			);
-			name = "Patch ONNX Runtime Info.plist";
+			name = "Patch and Sign ONNX Runtime Frameworks";
 			outputFileListPaths = (
 			);
 			outputPaths = (
@@ -436,7 +436,6 @@
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -473,7 +472,6 @@
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -514,21 +512,17 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		8B040000000000000000001A /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/microsoft/onnxruntime-swift-package-manager";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.20.0;
-			};
+/* Begin XCLocalSwiftPackageReference section */
+		8B040000000000000000001A /* XCLocalSwiftPackageReference "Vendor/ONNXRuntime" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/ONNXRuntime;
 		};
-/* End XCRemoteSwiftPackageReference section */
+/* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		8B040000000000000000001B /* onnxruntime */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 8B040000000000000000001A /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */;
+			package = 8B040000000000000000001A /* XCLocalSwiftPackageReference "Vendor/ONNXRuntime" */;
 			productName = onnxruntime;
 		};
 /* End XCSwiftPackageProductDependency section */

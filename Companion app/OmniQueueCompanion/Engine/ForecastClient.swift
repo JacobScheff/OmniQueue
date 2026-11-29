@@ -2,10 +2,16 @@ import Foundation
 
 struct ForecastPark: Decodable, Identifiable, Equatable, Sendable {
     let slug: String
+    let entityID: String
     let name: String
     let timezone: String
     let latitude: Double
     let longitude: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case slug, name, timezone, latitude, longitude
+        case entityID = "id"
+    }
 
     var id: String { slug }
     var timeZone: TimeZone { TimeZone(identifier: timezone) ?? .gmt }
@@ -108,6 +114,12 @@ struct ForecastDay: Decodable, Sendable {
     let rides: [ForecastRide]
 }
 
+struct ForecastLiveWaits: Sendable {
+    let rides: [ForecastRide]
+    let readings: [String: ForecastReading]
+    let fetchedAt: Date
+}
+
 struct WaitForecast: Decodable, Sendable {
     let date: String
     let kind: String
@@ -185,6 +197,30 @@ actor ForecastClient {
 
     func dates(park: String, before: String?) async throws -> ForecastDates {
         try await get(["v1", "parks", park, "dates"], query: [("before", before)])
+    }
+
+    func liveWaits(park: ForecastPark) async throws -> ForecastLiveWaits {
+        let feed = ThemeParkFeed()
+        async let locations = try? feed.coordinates(park: park.entityID)
+        let attractions = try await feed.live(park: park.entityID)
+        guard !attractions.isEmpty else {
+            throw ClientError.requestFailed("The live feed has no attraction data for this park.", 0)
+        }
+        let fetchedAt = Date()
+        let coordinates = await locations ?? [:]
+        let rides = attractions.map { item in
+            let point = coordinates[item.id].flatMap { point -> ForecastRide.Coordinate? in
+                abs(point.latitude - park.latitude) < 0.06 && abs(point.longitude - park.longitude) < 0.06 ? point : nil
+            }
+            return ForecastRide(id: item.id, name: item.name, coordinate: point)
+        }
+        let readings = attractions.map { item in
+            let wait = item.waitMinutes.map { $0 > 300 ? ForecastWait.overflow : .minutes($0) }
+            return (item.id, ForecastReading(id: item.id, name: item.name, status: item.rideStatus,
+                                             wait: wait, p10: nil, p90: nil))
+        }
+        return ForecastLiveWaits(rides: rides, readings: Dictionary(readings, uniquingKeysWith: { first, _ in first }),
+                                 fetchedAt: fetchedAt)
     }
 
     func forecast(park: String, date: String, start: Int?) async throws -> WaitForecast {

@@ -8,7 +8,11 @@ The [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` is the
 
 ### Build
 
-Open `OmniQueueCompanion.xcodeproj` in a current Xcode release with the iOS 17+ deployment target, select a Development Team for signing, and resolve the ONNX Runtime Swift package. Set the target’s user-defined `OMNIQUEUE_FORECAST_URL` build setting to the service’s HTTPS base URL. The equivalent simulator build from this directory is:
+Open `OmniQueueCompanion.xcodeproj` in a current Xcode release with the iOS 17+ deployment target and select a Development Team for signing. Set the target’s user-defined `OMNIQUEUE_FORECAST_URL` build setting to the service’s HTTPS base URL.
+
+Xcode uses the local Swift package in `Vendor/ONNXRuntime`, copied from Microsoft’s ONNX Runtime 1.24.2 commit `b7fb7f7dea8a2469e6335d95a61b8f36d0dc83b2`. Its manifest points to the [mirrored release archives](https://github.com/TypeWhisper/onnxruntime-swift-package-manager/releases/tag/1.24.2) and Swift Package Manager verifies them against Microsoft’s original SHA-256 checksums.
+
+The equivalent simulator build from this directory is:
 
 ```bash
 xcodebuild -project OmniQueueCompanion.xcodeproj -scheme OmniQueueCompanion \
@@ -38,9 +42,9 @@ Public site URLs (also linked from the Me tab and the disclaimer):
 
 Bundle ID: `app.omniqueue` · Display name: OmniQueue · Category: Travel · Version `1.0` / build `2` · iPhone, iOS 17+.
 
-A Run Script build phase stamps `MinimumOSVersion` into the bundled `onnxruntime.framework` Info.plist (the SPM XCFramework ships that key empty, which App Store Connect rejects as ITMS-90208). Set a build number higher than the last uploaded build before archiving.
+A Run Script build phase stamps `MinimumOSVersion` into the bundled `onnxruntime.framework` Info.plist (the SPM XCFramework ships that key empty, which App Store Connect rejects as ITMS-90208). On signed builds, the phase reapplies Xcode’s signing identity to the framework after editing its plist and before Xcode signs the app. Set a build number higher than the last uploaded build before archiving.
 
-In Xcode **Build Phases**, keep **Patch ONNX Runtime Info.plist** last (below **Embed Frameworks** if Xcode inserted that phase). In the Organizer archive, confirm `OmniQueueCompanion.app/Frameworks/onnxruntime.framework/Info.plist` has `MinimumOSVersion` = `17.0` before uploading.
+In Xcode **Build Phases**, keep **Patch and Sign ONNX Runtime Frameworks** last (below **Embed Frameworks** if Xcode inserted that phase). In the Organizer archive, confirm `OmniQueueCompanion.app/Frameworks/onnxruntime.framework/Info.plist` has `MinimumOSVersion` = `17.0` before uploading.
 
 ### Before Archive → Upload
 

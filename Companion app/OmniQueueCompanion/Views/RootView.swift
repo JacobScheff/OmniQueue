@@ -7,11 +7,12 @@ struct RootView: View {
 
     @State private var selectedTab: Tab = .forecasts
     @State private var plannerSession: AppSession?
+    @State private var plannerLoadFailed = false
     @AppStorage("omniqueue.companion.theme") private var appearance: AppAppearance = .system
     @AppStorage("omniqueue.companion.seenDisclaimer") private var hasSeenDisclaimer = false
 
     var body: some View {
-        TabView(selection: Binding(get: { selectedTab }, set: selectTab)) {
+        TabView(selection: $selectedTab) {
             ForecastsView()
                 .tabItem { Label("Forecasts", systemImage: "chart.line.uptrend.xyaxis") }
                 .tag(Tab.forecasts)
@@ -21,21 +22,25 @@ struct RootView: View {
                     PlanView()
                         .environment(plannerSession)
                 } else {
-                    ContentUnavailableView("Planner unavailable", systemImage: "list.bullet.clipboard",
-                                           description: Text("Couldn’t load the bundled Disneyland park data."))
-                        .navigationTitle("Planner")
+                    plannerPlaceholder(title: "Planner")
                 }
             }
             .tabItem { Label("Planner", systemImage: "list.bullet.clipboard") }
             .tag(Tab.planner)
 
             NavigationStack {
-                MeView(plannerSession: plannerSession, appearance: $appearance)
+                if let plannerSession {
+                    MeView(appearance: $appearance)
+                        .environment(plannerSession)
+                } else {
+                    plannerPlaceholder(title: "Me")
+                }
             }
             .tabItem { Label("Me", systemImage: "person.crop.circle") }
             .tag(Tab.me)
         }
         .preferredColorScheme(appearance.colorScheme)
+        .task { if plannerSession == nil { loadPlanner() } }
         .sheet(isPresented: Binding(
             get: { !hasSeenDisclaimer },
             set: { if !$0 { hasSeenDisclaimer = true } }
@@ -46,14 +51,26 @@ struct RootView: View {
         }
     }
 
-    private func selectTab(_ tab: Tab) {
-        if tab != .forecasts, plannerSession == nil {
-            plannerSession = try? AppSession()
+    private func plannerPlaceholder(title: String) -> some View {
+        Group {
+            if plannerLoadFailed {
+                ContentUnavailableView {
+                    Label("Planner data unavailable", systemImage: "list.bullet.clipboard")
+                } description: {
+                    Text("The bundled Disneyland park data couldn’t load.")
+                } actions: {
+                    Button("Try Again", action: loadPlanner)
+                }
+            } else {
+                ProgressView("Loading planner settings")
+            }
         }
-        if tab == .planner {
-            plannerSession?.boot()
-        }
-        selectedTab = tab
+        .navigationTitle(title)
+    }
+
+    private func loadPlanner() {
+        plannerSession = try? AppSession()
+        plannerLoadFailed = plannerSession == nil
     }
 }
 

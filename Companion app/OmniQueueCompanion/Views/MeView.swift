@@ -1,23 +1,46 @@
 import SwiftUI
 
 struct MeView: View {
-    let plannerSession: AppSession?
+    @Environment(AppSession.self) private var session
     @Binding var appearance: AppAppearance
     @State private var pickingLocation = false
     @State private var confirmClearData = false
 
     var body: some View {
         Form {
-            if let session = plannerSession {
-                Section("Disneyland Planner") {
-                    Button { pickingLocation = true } label: {
-                        LabeledContent("Current location", value: session.locationName)
+            Section("Disneyland Park") {
+                Button { pickingLocation = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "mappin.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Current location").font(.caption).foregroundStyle(.secondary)
+                            Text(session.locationName).font(.headline).foregroundStyle(.primary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
-                    Picker("Arrival", selection: hour(\.arrivalHour, in: session)) { hourChoices(session) }
-                    Picker("Departure", selection: hour(\.leaveHour, in: session)) { hourChoices(session) }
-                    Toggle("Advanced Ride Scores", isOn: Binding(
-                        get: { session.usesAdvancedPrefs }, set: session.setAdvancedPrefs
-                    ))
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                Picker(selection: hour(\.arrivalHour, in: session)) {
+                    hourChoices(session)
+                } label: {
+                    Label("Arrival", systemImage: "sun.horizon")
+                }
+                Picker(selection: hour(\.leaveHour, in: session)) {
+                    hourChoices(session)
+                } label: {
+                    Label("Departure", systemImage: "moon.stars")
+                }
+            }
+            Section("Ride Preferences") {
+                NavigationLink { RidesView() } label: {
+                    Label("Manage Rides", systemImage: "slider.horizontal.3")
+                }
+                Toggle(isOn: Binding(get: { session.usesAdvancedPrefs }, set: session.setAdvancedPrefs)) {
+                    Label("Advanced Ride Scores", systemImage: "dial.medium")
                 }
             }
             Section("Appearance") {
@@ -26,21 +49,22 @@ struct MeView: View {
                         Text(choice.rawValue.capitalized).tag(choice)
                     }
                 }
+                .pickerStyle(.segmented)
             }
-            if let session = plannerSession {
-                Section("Planner Data") {
-                    Button("Undo", systemImage: "arrow.uturn.backward") { session.undo() }
-                        .disabled(!session.canUndo)
-                    Button("Redo", systemImage: "arrow.uturn.forward") { session.redo() }
-                        .disabled(!session.canRedo)
-                    Button("Clear Planner Data", role: .destructive) { confirmClearData = true }
+            Section("Planner Data") {
+                Button("Undo", systemImage: "arrow.uturn.backward") { session.undo() }
+                    .disabled(!session.canUndo)
+                Button("Redo", systemImage: "arrow.uturn.forward") { session.redo() }
+                    .disabled(!session.canRedo)
+                Button(role: .destructive) { confirmClearData = true } label: {
+                    Label("Clear Planner Data", systemImage: "trash")
                 }
             }
             Section {
-                Link("Website", destination: AppLinks.marketing)
-                Link("Privacy Policy", destination: AppLinks.privacy)
-                Link("Support", destination: AppLinks.support)
-                Link("ONNX Runtime License", destination: AppLinks.onnxRuntimeLicense)
+                Link(destination: AppLinks.marketing) { Label("Website", systemImage: "globe") }
+                Link(destination: AppLinks.privacy) { Label("Privacy Policy", systemImage: "hand.raised") }
+                Link(destination: AppLinks.support) { Label("Support", systemImage: "questionmark.circle") }
+                Link(destination: AppLinks.onnxRuntimeLicense) { Label("ONNX Runtime License", systemImage: "doc.text") }
                 Text(AppLinks.versionLabel).foregroundStyle(.secondary)
             } header: {
                 Text("About")
@@ -50,13 +74,11 @@ struct MeView: View {
         }
         .navigationTitle("Me")
         .sheet(isPresented: $pickingLocation) {
-            if let plannerSession {
-                LocationPicker()
-                    .environment(plannerSession)
-            }
+            LocationPicker()
+                .environment(session)
         }
         .confirmationDialog("Clear planner data?", isPresented: $confirmClearData, titleVisibility: .visible) {
-            Button("Clear Data", role: .destructive) { plannerSession?.reset() }
+            Button("Clear Data", role: .destructive) { session.reset() }
         } message: {
             Text("Clears your ride preferences, must-dos, visit history, and undo history.")
         }

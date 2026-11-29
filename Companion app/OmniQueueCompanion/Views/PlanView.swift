@@ -6,21 +6,9 @@ struct PlanView: View {
     var body: some View {
         List {
             Section {
-                if let error = session.errorMessage {
-                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
-                }
-                if session.isBooting && !session.hasLiveWaits {
-                    ProgressView("Loading Disneyland waits")
-                } else if !session.hasLiveWaits {
-                    Text(session.waitBoardSummary).foregroundStyle(.secondary)
-                } else if let recommendation = session.recommendation {
-                    nextStop(recommendation)
-                } else {
-                    Text(session.isPlanning ? "Finding your next stop…" : "No recommendation available")
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("Up Next")
+                nextStopCard
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
             }
             if let route = session.recommendation?.route, session.hasLiveWaits, !route.isEmpty {
                 Section("Your Route") {
@@ -31,8 +19,8 @@ struct PlanView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(stop.slot == 0 ? "Next stop" : "Stop \(stop.slot + 1)")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    Text(stop.label)
+                                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                    Text(stop.label).font(.body.weight(.medium))
                                 }
                                 Spacer()
                                 if session.forcedPick?.slot == stop.slot {
@@ -47,7 +35,7 @@ struct PlanView: View {
                     }
                 }
             }
-            Section("Make It Yours") {
+            Section("Preferences") {
                 NavigationLink {
                     RidesView()
                 } label: {
@@ -58,6 +46,7 @@ struct PlanView: View {
             }
         }
         .navigationTitle("Planner")
+        .task { session.boot() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -79,16 +68,62 @@ struct PlanView: View {
         }
     }
 
+    private var nextStopCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Disneyland Park", systemImage: "mappin.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+            if let error = session.errorMessage {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if let recommendation = session.recommendation, session.hasLiveWaits {
+                Text("Up next").font(.subheadline).foregroundStyle(.secondary)
+                nextStop(recommendation)
+            } else if session.isBooting || session.isRefreshingWaits || session.isPlanning {
+                ProgressView(session.hasLiveWaits ? "Planning your next stop" : "Loading Disneyland waits")
+            } else if !session.hasLiveWaits {
+                Text("Live waits unavailable").font(.title3.weight(.semibold))
+                Text(session.waitBoardSummary).font(.subheadline).foregroundStyle(.secondary)
+                Button("Retry", systemImage: "arrow.clockwise") {
+                    Task { await session.refreshWaits(force: true) }
+                }
+                .buttonStyle(.bordered)
+            } else {
+                Text("No recommendation available").font(.title3.weight(.semibold))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background {
+            RoundedRectangle(cornerRadius: 20)
+                .fill(Color(.secondarySystemGroupedBackground))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20)
+                        .fill(.linearGradient(colors: [Color.accentColor.opacity(0.09), .clear],
+                                              startPoint: .topLeading, endPoint: .center))
+                }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .strokeBorder(Color.accentColor.opacity(0.20))
+                .allowsHitTesting(false)
+        }
+    }
+
     private func nextStop(_ recommendation: Recommendation) -> some View {
         let pick = recommendation.recommended
         return VStack(alignment: .leading, spacing: 8) {
-            Text(pick.label).font(.title2.bold())
+            Text(pick.label).font(.system(.title, design: .serif).weight(.semibold))
             if pick.isRide, let live = session.board.wait(for: pick.actionId) {
-                Text(WaitFormatting.label(wait: live.waitMin, open: live.open, status: live.status))
-                    .foregroundStyle(.secondary)
+                Label(WaitFormatting.label(wait: live.waitMin, open: live.open, status: live.status), systemImage: "clock")
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(Color.accentColor)
             }
             if session.forcedPick?.slot == 0 {
                 Button("Clear Pinned Stop", systemImage: "pin.slash") { session.clearForce() }
+                    .buttonStyle(.bordered)
             } else {
                 DisclosureGroup("Why this pick?") {
                     VStack(alignment: .leading, spacing: 6) {

@@ -4,5 +4,11 @@
 <dict>
     <key>OmniQueueForecastURL</key>
     <string>$(OMNIQUEUE_FORECAST_URL)</string>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
 </dict>
 </plist>
