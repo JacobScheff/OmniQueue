@@ -13,7 +13,7 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            ForecastsView()
+            ForecastsView(isVisible: selectedTab == .forecasts)
                 .tabItem { Label("Forecasts", systemImage: "chart.line.uptrend.xyaxis") }
                 .tag(Tab.forecasts)
 

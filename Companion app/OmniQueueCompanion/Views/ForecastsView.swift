@@ -1,8 +1,10 @@
+import CoreLocation
 import MapKit
 import SwiftUI
 import UIKit
 
 struct ForecastsView: View {
+    let isVisible: Bool
     @Environment(\.scenePhase) private var scenePhase
 
     private struct RideSelection: Identifiable {
@@ -19,12 +21,12 @@ struct ForecastsView: View {
     }
 
     @AppStorage("omniqueue.forecast.park") private var focusedParkID = "disneyland"
-    @AppStorage("omniqueue.forecast.showLocation") private var showsLocation = false
     @Namespace private var mapTransition
     @Namespace private var previewControls
     @Namespace private var expandedControls
     @State private var store = ForecastMapStore()
     @State private var location = ForecastMapLocation()
+    @State private var centerWhenLocated = false
     @State private var previewCamera: MapCameraPosition = .automatic
     @State private var expandedCamera: MapCameraPosition = .automatic
     @State private var lastCamera: MapCamera?
@@ -128,6 +130,17 @@ struct ForecastsView: View {
                 if store.requests.isEmpty { Task { await store.load(visibleParks.map(\.id)) } }
             }
         }
+        .onChange(of: isVisible && scenePhase == .active, initial: true) { _, visible in
+            location.setUpdatesEnabled(visible)
+        }
+        .onChange(of: location.fix) { _, fix in
+            guard centerWhenLocated, let fix else { return }
+            centerWhenLocated = false
+            centerMap(on: fix)
+        }
+        .onChange(of: location.denied) { _, denied in
+            if denied { centerWhenLocated = false }
+        }
     }
 
     private var pageBackground: some View {
@@ -222,6 +235,7 @@ struct ForecastsView: View {
                 mapTiles(pins, expanded: expanded, camera: camera).ignoresSafeArea()
             } else {
                 mapTiles(pins, expanded: expanded, camera: camera)
+                    .onTapGesture { expandMap(park) }
             }
         }
         .overlay(alignment: .top) {
@@ -229,7 +243,7 @@ struct ForecastsView: View {
                 Button { aerial.toggle() } label: {
                     control(aerial ? "Street map" : "Aerial map", icon: aerial ? "map" : "globe.americas")
                 }
-                locationMenu(park, camera: camera)
+                locationMenu(park)
                 if expanded { jumpMenu(overMap: true) }
                 Spacer(minLength: 4)
                 MapCompass(scope: expanded ? expandedControls : previewControls)
@@ -238,8 +252,7 @@ struct ForecastsView: View {
                         restorePreviewCamera()
                         mapExpanded = false
                     } else {
-                        expandedCamera = locationCamera(from: previewCamera, fallback: park)
-                        mapExpanded = true
+                        expandMap(park)
                     }
                 } label: {
                     control(expanded ? "Close full-screen map" : "Expand map",
@@ -259,9 +272,20 @@ struct ForecastsView: View {
         }
     }
 
+    private func expandMap(_ park: ForecastPark) {
+        guard !mapExpanded, selectedRide == nil else { return }
+        expandedCamera = .camera(lastCamera ?? defaultCamera(park))
+        mapExpanded = true
+    }
+
     private func mapTiles(_ pins: [ParkPins], expanded: Bool, camera: Binding<MapCameraPosition>) -> some View {
         Map(position: camera, interactionModes: .all, scope: expanded ? expandedControls : previewControls) {
-            if showsLocation && location.authorized { UserAnnotation() }
+            if location.authorized, let fix = location.fix {
+                Annotation("Your location", coordinate: fix.coordinate) {
+                    ForecastLocationMarker(location: location)
+                }
+                .annotationTitles(.hidden)
+            }
             ForEach(pins) { group in
                 if showsParkSummaries || group.rides.isEmpty {
                     Annotation(group.park.name, coordinate: coordinate(group.park)) {
@@ -289,6 +313,11 @@ struct ForecastsView: View {
             }
         }
         .mapStyle(aerial ? .imagery(elevation: .realistic) : .standard(elevation: .flat))
+        .onMapCameraChange(frequency: .continuous) { context in
+            if mapExpanded == expanded, location.authorized, location.mapHeading != context.camera.heading {
+                location.mapHeading = context.camera.heading
+            }
+        }
         .onMapCameraChange(frequency: .onEnd) { context in
             if mapExpanded == expanded { cameraChanged(context) }
         }
@@ -330,33 +359,25 @@ struct ForecastsView: View {
             .accessibilityLabel(title)
     }
 
-    private func locationMenu(_ park: ForecastPark, camera: Binding<MapCameraPosition>) -> some View {
+    private func locationMenu(_ park: ForecastPark) -> some View {
         Menu {
             Button("Recenter park", systemImage: "scope") { jump(to: park) }
-            if showsLocation && location.authorized {
-                Button("Center on me", systemImage: "location.fill") {
-                    camera.wrappedValue = .userLocation(fallback: .camera(defaultCamera(park)))
-                }
-                Button("Follow my heading", systemImage: "location.north.line.fill") {
-                    camera.wrappedValue = .userLocation(followsHeading: true, fallback: .camera(defaultCamera(park)))
-                }
-                Button("Hide my location", systemImage: "location.slash") {
-                    if camera.wrappedValue.followsUserLocation { camera.wrappedValue = .camera(lastCamera ?? defaultCamera(park)) }
-                    showsLocation = false
-                }
-            } else if location.denied {
+            if location.denied {
                 Button("Location settings", systemImage: "gear") {
                     if let settings = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(settings) }
                 }
             } else {
-                Button("Show my location", systemImage: "location") {
-                    showsLocation = true
-                    location.request()
-                    if location.authorized { camera.wrappedValue = .userLocation(fallback: .camera(defaultCamera(park))) }
+                Button("Center on me", systemImage: "location.fill") {
+                    if let fix = location.fix {
+                        centerMap(on: fix)
+                    } else {
+                        centerWhenLocated = true
+                        location.request()
+                    }
                 }
             }
         } label: {
-            control("Map location options", icon: showsLocation && location.authorized ? "location.fill" : "scope")
+            control("Map location options", icon: location.authorized ? "location.fill" : "scope")
         }
     }
 
@@ -601,11 +622,15 @@ struct ForecastsView: View {
 
     private func restorePreviewCamera() {
         guard let park = focus else { return }
-        previewCamera = locationCamera(from: expandedCamera, fallback: park)
+        previewCamera = .camera(lastCamera ?? defaultCamera(park))
     }
 
-    private func locationCamera(from position: MapCameraPosition, fallback park: ForecastPark) -> MapCameraPosition {
-        position.followsUserLocation ? position : .camera(lastCamera ?? defaultCamera(park))
+    private func centerMap(on fix: CLLocation) {
+        let camera = MapCamera(centerCoordinate: fix.coordinate, distance: 1_250,
+                               heading: lastCamera?.heading ?? 0, pitch: lastCamera?.pitch ?? 0)
+        lastCamera = camera
+        if mapExpanded { expandedCamera = .camera(camera) }
+        else { previewCamera = .camera(camera) }
     }
 
     private func defaultCamera(_ park: ForecastPark) -> MapCamera {
@@ -641,10 +666,17 @@ struct ForecastsView: View {
 private final class ForecastMapLocation: NSObject, @preconcurrency CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var authorization: CLAuthorizationStatus = .notDetermined
+    private var updatesEnabled = false
+    private var updating = false
+    private(set) var fix: CLLocation?
+    private(set) var heading: CLLocationDirection?
+    var mapHeading: CLLocationDirection = 0
 
     override init() {
         super.init()
         authorization = manager.authorizationStatus
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 3
         manager.delegate = self
     }
 
@@ -653,8 +685,69 @@ private final class ForecastMapLocation: NSObject, @preconcurrency CLLocationMan
 
     func request() { if authorization == .notDetermined { manager.requestWhenInUseAuthorization() } }
 
+    func setUpdatesEnabled(_ enabled: Bool) {
+        updatesEnabled = enabled
+        updateTracking()
+    }
+
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorization = manager.authorizationStatus
+        if !authorized { fix = nil }
+        updateTracking()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard updating, let last = locations.last, last.horizontalAccuracy >= 0 else { return }
+        fix = last
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        if (error as? CLError)?.code == .denied { locationManagerDidChangeAuthorization(manager) }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading reading: CLHeading) {
+        guard updating else { return }
+        heading = reading.headingAccuracy >= 0 ? (reading.trueHeading >= 0 ? reading.trueHeading : reading.magneticHeading) : nil
+    }
+
+    private func updateTracking() {
+        let shouldUpdate = updatesEnabled && authorized
+        guard updating != shouldUpdate else { return }
+        updating = shouldUpdate
+        if shouldUpdate {
+            manager.startUpdatingLocation()
+            if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
+        } else {
+            manager.stopUpdatingLocation()
+            manager.stopUpdatingHeading()
+            heading = nil
+        }
+    }
+}
+
+private struct ForecastLocationMarker: View {
+    let location: ForecastMapLocation
+
+    var body: some View {
+        ZStack {
+            if let heading = location.heading {
+                Image(systemName: "arrowtriangle.up.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(uiColor: .systemBlue))
+                    .offset(y: -15)
+                    .frame(width: 38, height: 38)
+                    .rotationEffect(.degrees(heading - location.mapHeading))
+            }
+            Circle()
+                .fill(Color(uiColor: .systemBlue))
+                .overlay { Circle().strokeBorder(.white, lineWidth: 2.5) }
+                .frame(width: 18, height: 18)
+        }
+        .frame(width: 38, height: 38)
+        .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Your location")
+        .accessibilityIdentifier("current-location-marker")
     }
 }
 
