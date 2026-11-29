@@ -33,6 +33,8 @@
 		8B0400000000000000000050 /* AppLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004F /* AppLinks.swift */; };
 		8B0400000000000000000053 /* ForecastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000052 /* ForecastsView.swift */; };
 		8B0400000000000000000055 /* ForecastClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000054 /* ForecastClient.swift */; };
+		8B0400000000000000000058 /* ForecastMapData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000057 /* ForecastMapData.swift */; };
+		8B040000000000000000005A /* ForecastRideDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000059 /* ForecastRideDetail.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -63,6 +65,8 @@
 		8B0400000000000000000052 /* ForecastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastsView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000054 /* ForecastClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastClient.swift; sourceTree = "<group>"; };
 		8B0400000000000000000056 /* ForecastConfig.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ForecastConfig.plist; sourceTree = "<group>"; };
+		8B0400000000000000000057 /* ForecastMapData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastMapData.swift; sourceTree = "<group>"; };
+		8B0400000000000000000059 /* ForecastRideDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastRideDetail.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -129,6 +133,7 @@
 				8B0400000000000000000021 /* OnnxRecommender.swift */,
 				8B0400000000000000000023 /* WaitTimeService.swift */,
 				8B0400000000000000000054 /* ForecastClient.swift */,
+				8B0400000000000000000057 /* ForecastMapData.swift */,
 				8B040000000000000000004D /* FuzzyMatch.swift */,
 			);
 			path = Engine;
@@ -152,6 +157,7 @@
 				8B0400000000000000000041 /* RidesView.swift */,
 				8B0400000000000000000043 /* RootView.swift */,
 				8B0400000000000000000052 /* ForecastsView.swift */,
+				8B0400000000000000000059 /* ForecastRideDetail.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -282,6 +288,7 @@
 				8B0400000000000000000022 /* OnnxRecommender.swift in Sources */,
 				8B0400000000000000000024 /* WaitTimeService.swift in Sources */,
 				8B0400000000000000000055 /* ForecastClient.swift in Sources */,
+				8B0400000000000000000058 /* ForecastMapData.swift in Sources */,
 				8B040000000000000000004E /* FuzzyMatch.swift in Sources */,
 				8B0400000000000000000026 /* GuestState.swift in Sources */,
 				8B0400000000000000000028 /* ParkCatalog.swift in Sources */,
@@ -296,6 +303,7 @@
 				8B0400000000000000000042 /* RidesView.swift in Sources */,
 				8B0400000000000000000044 /* RootView.swift in Sources */,
 				8B0400000000000000000053 /* ForecastsView.swift in Sources */,
+				8B040000000000000000005A /* ForecastRideDetail.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

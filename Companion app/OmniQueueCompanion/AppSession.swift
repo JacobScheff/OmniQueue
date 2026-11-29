@@ -22,6 +22,7 @@ final class AppSession {
     private let waits: WaitTimeService
     private var recommender: OnnxRecommender?
     private var planTask: Task<Void, Never>?
+    private var planRevision = 0
     private var didBoot = false
     private let prefModeKey = "omniqueue.companion.prefMode"
 
@@ -193,6 +194,7 @@ final class AppSession {
 
     private func schedulePlan() {
         planTask?.cancel()
+        planRevision += 1
         planTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(140))
             guard let self, !Task.isCancelled else { return }
@@ -202,20 +204,24 @@ final class AppSession {
 
     private func recompute() async {
         guard let recommender else { return }
+        planRevision += 1
+        let revision = planRevision
         guard hasLiveWaits else {
             recommendation = nil
+            isPlanning = false
             return
         }
         isPlanning = true
         errorMessage = nil
+        defer { if revision == planRevision { isPlanning = false } }
         do {
-            let built = try ObservationBuilder.build(catalog: catalog, state: state, board: board)
-            let rec = try recommender.recommend(built: built, board: board, force: forcedPick)
+            let rec = try await recommender.recommend(state: state, board: board, force: forcedPick)
+            guard revision == planRevision, !Task.isCancelled else { return }
             recommendation = rec
         } catch {
+            guard revision == planRevision, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
-        isPlanning = false
     }
 
     private static func friendlyWaitError(_ raw: String) -> String {

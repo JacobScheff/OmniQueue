@@ -1,6 +1,6 @@
 import Foundation
 
-struct DistRow: Identifiable, Equatable {
+struct DistRow: Identifiable, Equatable, Sendable {
     var id: Int { actionId }
     let actionId: Int
     let label: String
@@ -12,7 +12,7 @@ struct DistRow: Identifiable, Equatable {
     var open: Bool = false
 }
 
-struct RouteStop: Identifiable, Equatable {
+struct RouteStop: Identifiable, Equatable, Sendable {
     var id: Int { slot }
     let actionId: Int
     let label: String
@@ -21,7 +21,7 @@ struct RouteStop: Identifiable, Equatable {
     let probSlot: Double?
 }
 
-struct Recommendation: Equatable {
+struct Recommendation: Equatable, Sendable {
     let recommended: DistRow
     let naturalRecommended: DistRow
     let forcedSlot: Int?

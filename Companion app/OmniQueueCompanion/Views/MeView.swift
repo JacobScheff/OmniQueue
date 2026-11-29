@@ -36,7 +36,7 @@ struct MeView: View {
                 }
             }
             Section("Ride Preferences") {
-                NavigationLink { RidesView() } label: {
+                NavigationLink { RidesView().environment(session) } label: {
                     Label("Manage Rides", systemImage: "slider.horizontal.3")
                 }
                 Toggle(isOn: Binding(get: { session.usesAdvancedPrefs }, set: session.setAdvancedPrefs)) {
@@ -69,7 +69,7 @@ struct MeView: View {
             } header: {
                 Text("About")
             } footer: {
-                Text("OmniQueue is an independent app. Planner preferences and visit history stay on this device. The Forecasts service receives the park, date, and forecast start you choose.")
+                Text("OmniQueue is an independent app. Planner preferences and visit history stay on this device. Forecast requests include the park and operating date. Location is optional and is used to display your position and heading with Apple Maps.")
             }
         }
         .navigationTitle("Me")

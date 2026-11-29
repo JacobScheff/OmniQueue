@@ -6,7 +6,7 @@ import onnxruntime_objc
 #endif
 
 /// Runs the bundled v2 rank-route ONNX graph on-device.
-final class OnnxRecommender: @unchecked Sendable {
+actor OnnxRecommender {
     private let env: ORTEnv
     private let session: ORTSession
     private let catalog: ParkCatalog
@@ -23,7 +23,13 @@ final class OnnxRecommender: @unchecked Sendable {
         session = try ORTSession(env: env, modelPath: url.path, sessionOptions: options)
     }
 
-    func recommend(
+    func recommend(state: GuestState, board: WaitBoard, force: ForcedPick?) throws -> Recommendation {
+        try Task.checkCancellation()
+        let built = try ObservationBuilder.build(catalog: catalog, state: state, board: board)
+        return try recommend(built: built, board: board, force: force)
+    }
+
+    private func recommend(
         built: ObservationBuilder.Built,
         board: WaitBoard,
         force: ForcedPick?

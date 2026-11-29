@@ -52,6 +52,8 @@ enum ForecastWait: Decodable, Equatable, Sendable {
         if case .minutes(let minutes) = self { return minutes }
         return nil
     }
+
+    var chartMinutes: Int { numericMinutes ?? 300 }
 }
 
 struct ForecastReading: Decodable, Identifiable, Sendable {
@@ -80,14 +82,6 @@ struct ForecastReading: Decodable, Identifiable, Sendable {
         wait != nil || ["DOWN", "CLOSED", "REFURBISHMENT"].contains(status)
     }
 
-    func errorLabel(comparedWith actual: Self) -> String? {
-        guard isComparable, actual.isComparable else { return nil }
-        if let estimate = wait?.numericMinutes, let observed = actual.wait?.numericMinutes {
-            let delta = estimate - observed
-            return "\(delta > 0 ? "+" : "")\(delta) min error"
-        }
-        return status == actual.status && wait == actual.wait ? "Status matches" : "Wait or status differs"
-    }
 }
 
 struct ForecastFrame: Decodable, Sendable {
@@ -102,13 +96,11 @@ struct ForecastFrame: Decodable, Sendable {
 
 struct ForecastDay: Decodable, Sendable {
     let date: String
-    let isToday: Bool
     let state: String
     let timeline: [Int]
     let scheduled: [Int]
     let snapshots: [ForecastFrame]
     let latestObservation: Int?
-    let forecastStarts: [Int]
     let defaultStart: Int?
     let modelAvailable: Bool
     let rides: [ForecastRide]
@@ -124,23 +116,8 @@ struct WaitForecast: Decodable, Sendable {
     let date: String
     let kind: String
     let start: Int
-    let asOf: String
-    let issuedAt: String?
     let modelName: String
-    let split: String?
     let snapshots: [ForecastFrame]
-}
-
-struct ForecastDates: Decodable, Sendable {
-    struct Day: Decodable, Identifiable, Sendable {
-        let date: String
-        let complete: Bool?
-
-        var id: String { date }
-    }
-
-    let dates: [Day]
-    let next: String?
 }
 
 actor ForecastClient {
@@ -188,15 +165,10 @@ actor ForecastClient {
         return result.parks
     }
 
-    func day(park: String, date: String?, etag: String?) async throws -> (ForecastDay, String?)? {
-        let (data, response) = try await request(["v1", "parks", park, "day"],
-                                                 query: [("date", date)], etag: etag)
+    func day(park: String, etag: String?) async throws -> (ForecastDay, String?)? {
+        let (data, response) = try await request(["v1", "parks", park, "day"], etag: etag)
         guard response.statusCode != 304 else { return nil }
         return (try decoder.decode(ForecastDay.self, from: data), response.value(forHTTPHeaderField: "ETag"))
-    }
-
-    func dates(park: String, before: String?) async throws -> ForecastDates {
-        try await get(["v1", "parks", park, "dates"], query: [("before", before)])
     }
 
     func liveWaits(park: ForecastPark) async throws -> ForecastLiveWaits {
@@ -223,9 +195,9 @@ actor ForecastClient {
                                  fetchedAt: fetchedAt)
     }
 
-    func forecast(park: String, date: String, start: Int?) async throws -> WaitForecast {
+    func forecast(park: String, date: String) async throws -> WaitForecast {
         let path = ["v1", "parks", park, "forecast"]
-        let query = [("date", date as String?), ("start", start.map { String($0) })]
+        let query = [("date", date as String?)]
         for delay in [1, 2, 3] {
             do {
                 return try await get(path, query: query)
@@ -248,9 +220,10 @@ actor ForecastClient {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
             throw ClientError.unconfigured
         }
-        components.queryItems = query.compactMap { name, value in
+        let queryItems = query.compactMap { name, value in
             value.map { URLQueryItem(name: name, value: $0) }
         }
+        if !queryItems.isEmpty { components.queryItems = queryItems }
         guard let url = components.url else { throw ClientError.unconfigured }
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")

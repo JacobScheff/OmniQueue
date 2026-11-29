@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PlanView: View {
     @Environment(AppSession.self) private var session
+    @State private var focusedStop: RouteStop?
 
     var body: some View {
         List {
@@ -13,9 +14,7 @@ struct PlanView: View {
             if let route = session.recommendation?.route, session.hasLiveWaits, !route.isEmpty {
                 Section("Your Route") {
                     ForEach(route) { stop in
-                        NavigationLink {
-                            RouteAlternatives(stop: stop)
-                        } label: {
+                        Button { focusedStop = stop } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(stop.slot == 0 ? "Next stop" : "Stop \(stop.slot + 1)")
@@ -27,17 +26,22 @@ struct PlanView: View {
                                     Image(systemName: "pin.fill").foregroundStyle(Color.accentColor)
                                 }
                                 if stop.isRide, let live = session.board.wait(for: stop.actionId) {
-                                    Text(WaitFormatting.label(wait: live.waitMin, open: live.open, status: live.status))
-                                        .foregroundStyle(.secondary)
+                                    PlannerWaitLabel(minutes: live.waitMin, open: live.open, status: live.status)
                                 }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("route-stop-\(stop.slot)")
                     }
                 }
             }
             Section("Preferences") {
                 NavigationLink {
-                    RidesView()
+                    RidesView().environment(session)
                 } label: {
                     Label("Ride Preferences", systemImage: "slider.horizontal.3")
                 }
@@ -47,6 +51,10 @@ struct PlanView: View {
         }
         .navigationTitle("Planner")
         .task { session.boot() }
+        .sheet(item: $focusedStop) { stop in
+            NavigationStack { RouteAlternatives(session: session, stop: stop) }
+                .presentationDragIndicator(.visible)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -115,11 +123,21 @@ struct PlanView: View {
     private func nextStop(_ recommendation: Recommendation) -> some View {
         let pick = recommendation.recommended
         return VStack(alignment: .leading, spacing: 8) {
-            Text(pick.label).font(.system(.title, design: .serif).weight(.semibold))
+            Button {
+                focusedStop = recommendation.route.first
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(pick.label).font(.system(.title, design: .serif).weight(.semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .foregroundStyle(.primary)
+            }
+            .buttonStyle(.plain)
             if pick.isRide, let live = session.board.wait(for: pick.actionId) {
-                Label(WaitFormatting.label(wait: live.waitMin, open: live.open, status: live.status), systemImage: "clock")
+                PlannerWaitLabel(minutes: live.waitMin, open: live.open, status: live.status)
                     .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(Color.accentColor)
             }
             if session.forcedPick?.slot == 0 {
                 Button("Clear Pinned Stop", systemImage: "pin.slash") { session.clearForce() }
@@ -145,7 +163,7 @@ struct PlanView: View {
 }
 
 private struct RouteAlternatives: View {
-    @Environment(AppSession.self) private var session
+    let session: AppSession
     @Environment(\.dismiss) private var dismiss
     @State private var showAll = false
     let stop: RouteStop
@@ -159,6 +177,15 @@ private struct RouteAlternatives: View {
 
     var body: some View {
         List {
+            if stop.isRide, let wait = session.board.wait(for: stop.actionId) {
+                Section {
+                    LabeledContent {
+                        PlannerWaitLabel(minutes: wait.waitMin, open: wait.open, status: wait.status)
+                    } label: {
+                        Label("Current standby", systemImage: "clock")
+                    }
+                }
+            }
             if session.forcedPick?.slot == stop.slot {
                 Button("Clear Pinned Stop", systemImage: "pin.slash") {
                     session.clearForce()
@@ -171,14 +198,38 @@ private struct RouteAlternatives: View {
                         session.setForce(ForcedPick(slot: stop.slot, actionId: row.actionId))
                         dismiss()
                     } label: {
-                        LabeledContent(row.label, value: WaitFormatting.percent(row.prob))
+                        LabeledContent(row.label) {
+                            if row.isRide {
+                                PlannerWaitLabel(minutes: row.waitMin, open: row.open, status: row.status)
+                            }
+                        }
                     }
                     .disabled(!row.legal || session.busy)
+                    .accessibilityIdentifier("route-alternative-\(row.actionId)")
                 }
                 Button(showAll ? "Show Top Options" : "Show All Options") { showAll.toggle() }
             }
         }
         .navigationTitle(stop.label)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    }
+}
+
+private struct PlannerWaitLabel: View {
+    let minutes: Double?
+    let open: Bool
+    let status: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if open, let minutes {
+                Circle().fill(WaitPalette.color(Int(minutes.rounded()))).frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
+            Text(status == "UNKNOWN" ? "No wait reported" : WaitFormatting.label(wait: minutes, open: open, status: status))
+                .monospacedDigit()
+        }
+        .foregroundStyle(.secondary)
     }
 }

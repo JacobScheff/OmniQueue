@@ -1,6 +1,6 @@
 import Foundation
 
-struct RideWait: Identifiable, Equatable {
+struct RideWait: Identifiable, Equatable, Sendable {
     var id: Int { rideId }
     let rideId: Int
     let name: String
@@ -10,7 +10,7 @@ struct RideWait: Identifiable, Equatable {
     var entityId: String?
 }
 
-struct WaitBoard: Equatable {
+struct WaitBoard: Equatable, Sendable {
     var rides: [RideWait]
     var fetchedAt: Date
     var error: String?

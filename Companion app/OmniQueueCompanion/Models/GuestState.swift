@@ -1,6 +1,6 @@
 import Foundation
 
-struct GuestState: Equatable, Codable {
+struct GuestState: Equatable, Codable, Sendable {
     var preferenceWeights: [Double]
     /// Last Skip/Low/Medium/High choice. Kept even while the 0–100 score is edited.
     var preferenceLevels: [PriorityLevel]
@@ -153,7 +153,7 @@ struct GuestState: Equatable, Codable {
     }
 }
 
-struct ForcedPick: Equatable {
+struct ForcedPick: Equatable, Sendable {
     var slot: Int
     var actionId: Int
 }

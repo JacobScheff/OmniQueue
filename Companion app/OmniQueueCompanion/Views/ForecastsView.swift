@@ -1,946 +1,711 @@
-import Charts
 import MapKit
 import SwiftUI
 import UIKit
 
 struct ForecastsView: View {
-    private struct DayRequest: Equatable {
-        let park: String
-        let date: String?
-        let refresh: Int
-    }
+    @Environment(\.scenePhase) private var scenePhase
 
-    private struct PredictionRequest: Equatable {
-        let park: String
-        let date: String
-        let start: Int?
-        let revision: String?
-        let reload: Int
-    }
-
-    private struct LiveRequest: Equatable {
+    private struct RideSelection: Identifiable {
         let park: ForecastPark
-        let refresh: Int
+        let ride: ForecastRide
+        var id: String { "\(park.id)/\(ride.id)" }
     }
 
-    private enum WaitMode: Hashable { case timeline, live }
+    private struct ParkPins: Identifiable {
+        let park: ForecastPark
+        let snapshot: WaitSnapshot?
+        let rides: [ForecastRide]
+        var id: String { park.id }
+    }
 
-    @AppStorage("omniqueue.forecast.park") private var parkID = "disneyland"
-    @State private var client = ForecastClient()
-    @State private var parks: [ForecastPark] = []
-    @State private var day: ForecastDay?
-    @State private var liveWaits: ForecastLiveWaits?
-    @State private var waitMode: WaitMode = .timeline
-    @State private var etag: String?
-    @State private var forecast: WaitForecast?
-    @State private var date: String?
-    @State private var start: Int?
-    @State private var refresh = 0
-    @State private var retryForecast = 0
-    @State private var index = 0.0
-    @State private var loadingDay = false
-    @State private var loadingLive = false
-    @State private var loadingForecast = false
-    @State private var dayError: String?
-    @State private var liveError: String?
-    @State private var forecastError: String?
-    @State private var camera: MapCameraPosition = .automatic
+    @AppStorage("omniqueue.forecast.park") private var focusedParkID = "disneyland"
+    @AppStorage("omniqueue.forecast.showLocation") private var showsLocation = false
+    @Namespace private var mapTransition
+    @Namespace private var previewControls
+    @Namespace private var expandedControls
+    @State private var store = ForecastMapStore()
+    @State private var location = ForecastMapLocation()
+    @State private var previewCamera: MapCameraPosition = .automatic
+    @State private var expandedCamera: MapCameraPosition = .automatic
     @State private var lastCamera: MapCamera?
+    @State private var viewport: MKCoordinateRegion?
+    @State private var showsParkSummaries = false
     @State private var mapExpanded = false
     @State private var aerial = true
-    @State private var showHistory = false
-    @State private var showStarts = false
-    @State private var showRides = false
+    @State private var refreshing = false
+    @State private var now = Date()
+    @State private var selectedTime: Int?
+    @State private var playing = false
+    @State private var selectedRide: RideSelection?
+    @State private var expandedRide: RideSelection?
+    @State private var showsRides = false
     @State private var query = ""
-    @State private var ride: ForecastRide?
 
-    private var park: ForecastPark? { parks.first { $0.slug == parkID } }
-    private var dayRequest: DayRequest { DayRequest(park: parkID, date: date, refresh: refresh) }
-    private var liveRequest: LiveRequest? { date == nil ? park.map { LiveRequest(park: $0, refresh: refresh) } : nil }
-    private var showingLive: Bool {
-        date == nil && liveWaits != nil && (waitMode == .live || day?.snapshots.isEmpty != false)
-    }
-    private var displayedRides: [ForecastRide] { (showingLive ? liveWaits?.rides : day?.rides) ?? [] }
+    private var focus: ForecastPark? { store.parks.first { $0.id == focusedParkID } ?? store.parks.first }
+    private var focusedData: ForecastMapData? { focus.flatMap { store.data[$0.id] } }
+    private var ticks: [Int] { focusedData?.day?.timeline ?? [] }
+    private var nowTick: Int { Int(now.timeIntervalSince1970) / 300 * 300 }
+    private var liveIndex: Int { ticks.lastIndex(where: { $0 <= nowTick }) ?? 0 }
+    private var index: Int { selectedTime.flatMap { ticks.firstIndex(of: $0) } ?? liveIndex }
+    private var highlightedTime: Int { selectedTime ?? Int(now.timeIntervalSince1970) }
+    private var isForecast: Bool { selectedTime.map { $0 > nowTick } ?? false }
+    private var focusedSnapshot: WaitSnapshot? { focusedData?.snapshot(at: selectedTime, now: nowTick) }
 
-    private var predictionRequest: PredictionRequest? {
-        guard let day, day.modelAvailable, (start != nil || day.defaultStart != nil || !day.isToday), !day.snapshots.isEmpty else {
-            return nil
+    private var visibleParks: [ForecastPark] {
+        guard let focus else { return [] }
+        return [focus] + store.parks.filter { park in
+            guard park.id != focus.id else { return false }
+            if let viewport, contains(park, in: viewport) { return true }
+            return abs(park.latitude - focus.latitude) < 0.065 && abs(park.longitude - focus.longitude) < 0.065
         }
-        return PredictionRequest(park: parkID, date: day.date, start: start, revision: etag, reload: retryForecast)
-    }
-
-    private var tick: Int? {
-        guard let timeline = day?.timeline, timeline.indices.contains(Int(index.rounded())) else { return nil }
-        return timeline[Int(index.rounded())]
-    }
-
-    private var observedFrame: ForecastFrame? { day?.snapshots.first { $0.timestamp == tick } }
-    private var predictionFrame: ForecastFrame? {
-        guard let day, let tick, day.scheduled.contains(tick) else { return nil }
-        return forecast?.snapshots.first { $0.timestamp == tick }
     }
 
     var body: some View {
         NavigationStack {
             Group {
-                if let park {
-                    if mapExpanded {
-                        parkMap(park, expanded: true)
-                    } else {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 16) {
-                                controls(park)
-                                parkMap(park, expanded: false)
-                                    .frame(height: 330)
-                                    .clipShape(.rect(cornerRadius: 20))
-                                waitPanel(park)
-                                Link("Powered by ThemeParks.wiki", destination: AppLinks.themeParksWiki)
-                                    .font(.footnote)
-                            }
-                            .padding()
-                            .frame(maxWidth: 720)
-                            .frame(maxWidth: .infinity)
+                if let focus {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            parkHeader(focus)
+                            mapPreview(focus)
+                            waitsPanel(focus)
+                            Link("Wait data from ThemeParks.wiki", destination: AppLinks.themeParksWiki)
+                                .font(.footnote)
                         }
-                        .background {
-                            Color(.systemGroupedBackground)
-                                .overlay(alignment: .top) {
-                                    LinearGradient(colors: [Color.accentColor.opacity(0.11), .clear],
-                                                   startPoint: .top, endPoint: .bottom)
-                                        .frame(height: 240)
-                                }
-                                .ignoresSafeArea()
-                        }
+                        .padding(16)
+                        .frame(maxWidth: 720)
+                        .frame(maxWidth: .infinity)
                     }
-                } else if let dayError {
+                    .refreshable { await refresh() }
+                    .background(pageBackground.ignoresSafeArea())
+                } else if let error = store.parksError {
                     ContentUnavailableView {
-                        Label("Forecasts unavailable", systemImage: "clock.badge.exclamationmark")
+                        Label("Parks unavailable", systemImage: "map")
                     } description: {
-                        Text(dayError)
+                        Text(error)
                     } actions: {
-                        Button("Try Again") { refresh += 1 }
-                            .buttonStyle(.bordered)
+                        Button("Try Again") { Task { await initialize() } }.buttonStyle(.bordered)
                     }
                 } else {
                     ProgressView("Loading parks")
                 }
             }
+            .accessibilityHidden(mapExpanded)
             .navigationTitle("Forecasts")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(mapExpanded ? .hidden : .automatic, for: .navigationBar, .tabBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if !parks.isEmpty {
-                        Menu {
-                            ForEach(parks) { option in
-                                Button {
-                                    if option.slug != parkID {
-                                        resetDay()
-                                        date = nil
-                                        liveWaits = nil
-                                        liveError = nil
-                                        parkID = option.slug
-                                        recenter(option)
-                                    }
-                                } label: {
-                                    if option.slug == parkID {
-                                        Label(option.name, systemImage: "checkmark")
-                                    } else {
-                                        Text(option.name)
-                                    }
-                                }
-                            }
-                        } label: {
-                            Label("Change park", systemImage: "mappin.and.ellipse")
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if park != nil {
-                        Button { showHistory = true } label: {
-                            Label("Previous operating days", systemImage: "calendar")
-                        }
-                    }
+                    if !store.parks.isEmpty { jumpMenu() }
                 }
             }
-            .sheet(isPresented: $showHistory) {
-                if let park {
-                    ForecastHistory(client: client, park: park, selected: date) { selectDay($0) }
-                }
+            .sheet(item: $selectedRide) { ride in
+                detailSheet(ride) { selectedRide = nil }
             }
-            .sheet(isPresented: $showStarts) {
-                if let day, let park { startPicker(day, park: park) }
+            .sheet(isPresented: $showsRides, onDismiss: { query = "" }) {
+                if let focus { attractions(focus) }
             }
-            .sheet(isPresented: $showRides, onDismiss: { query = "" }) {
-                NavigationStack {
-                    List {
-                        ForEach(visibleRides) { item in
-                            NavigationLink {
-                                if let park { rideDetail(item, park: park) }
-                            } label: {
-                                rideRow(item)
-                            }
-                        }
-                    }
-                    .searchable(text: $query, prompt: "Find an attraction")
-                    .navigationTitle("Attractions")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { showRides = false } }
-                }
-            }
-            .sheet(item: $ride) { item in
-                NavigationStack {
-                    if let park { rideDetail(item, park: park) }
-                }
+            .fullScreenCover(isPresented: $mapExpanded, onDismiss: restorePreviewCamera) {
+                expandedMap
             }
         }
-        .task(id: dayRequest) { await reloadDay(dayRequest) }
-        .task(id: liveRequest) { await reloadLive(liveRequest) }
-        .task(id: predictionRequest) { await reloadForecast(predictionRequest) }
-    }
-
-    private func controls(_ park: ForecastPark) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(park.name)
-                        .font(.system(.title, design: .serif).weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Text(day.map { $0.isToday ? "Today · \(dateLabel($0.date, park: park))" : dateLabel($0.date, park: park) }
-                         ?? date.map { dateLabel($0, park: park) } ?? "Today")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                if date == nil {
-                    Button { refresh += 1 } label: {
-                        Label("Refresh today’s waits", systemImage: "arrow.clockwise")
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: 30, minHeight: 30)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.circle)
-                    .disabled(loadingDay || loadingLive)
-                }
-            }
-            if date != nil {
-                Button("Back to Today", systemImage: "clock") { selectDay(nil) }
-                    .buttonStyle(.bordered)
-            } else if liveWaits != nil, day?.snapshots.isEmpty == false {
-                Picker("Wait data", selection: $waitMode) {
-                    Text("Timeline").tag(WaitMode.timeline)
-                    Text("Live").tag(WaitMode.live)
-                }
-                .pickerStyle(.segmented)
+        .task { await initialize() }
+        .task(id: visibleParks.map(\.id)) { await store.load(visibleParks.map(\.id)) }
+        .task(id: playing) { await play() }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { break }
+                now = Date()
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: ticks) { _, values in
+            guard let selectedTime, !values.contains(selectedTime) else { return }
+            playing = false
+            self.selectedTime = nil
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                now = Date()
+                if store.requests.isEmpty { Task { await store.load(visibleParks.map(\.id)) } }
+            }
+        }
     }
 
-    private func parkMap(_ park: ForecastPark, expanded: Bool) -> some View {
-        let recorded = showingLive ? nil : observedFrame
-        let predicted = showingLive ? nil : predictionFrame
-        let live = showingLive ? liveWaits?.readings : nil
-        let map = Map(position: $camera, interactionModes: .all) {
-            ForEach(displayedRides) { item in
-                if let point = item.coordinate {
-                    let prediction = predicted?.reading(item.id)
-                    let reading = prediction ?? recorded?.reading(item.id) ?? live?[item.id]
-                    if let reading, reading.isComparable {
-                        let ink = prediction == nil ? Color.accentColor : Color.indigo
-                        Annotation(item.name, coordinate: CLLocationCoordinate2D(latitude: point.latitude,
-                                                                                  longitude: point.longitude)) {
-                            Button {
-                                ride = item
-                            } label: {
-                                Text((reading.wait?.numericMinutes).map { String($0) } ?? reading.label)
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 4)
-                                    .background(.regularMaterial, in: Capsule())
-                                    .overlay {
-                                        Capsule().strokeBorder(ink,
-                                                               style: StrokeStyle(lineWidth: 1.25, dash: prediction == nil ? [] : [3, 2]))
-                                    }
-                                    .frame(minHeight: 44)
-                            }
+    private var pageBackground: some View {
+        Color(.systemGroupedBackground)
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [Color.accentColor.opacity(0.15), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 270)
+            }
+    }
+
+    private func parkHeader(_ park: ForecastPark) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(park.name)
+                    .font(.system(.title, design: .serif).weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(todayLabel(park))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button {
+                Task { await refresh() }
+            } label: {
+                Group {
+                    if refreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold))
+                    }
+                }
+                .frame(width: 32, height: 32)
+                .background(.thinMaterial, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            .accessibilityLabel(refreshing ? "Refreshing waits" : "Refresh waits")
+            .disabled(refreshing)
+        }
+    }
+
+    private func jumpMenu(overMap: Bool = false) -> some View {
+        Menu {
+            ForEach(store.parks) { park in
+                Button {
+                    jump(to: park)
+                } label: {
+                    if park.id == focus?.id { Label(park.name, systemImage: "checkmark") }
+                    else { Text(park.name) }
+                }
+            }
+        } label: {
+            if overMap { control("Jump to a park", icon: "mappin.and.ellipse") }
+            else { Label("Jump to a park", systemImage: "mappin.and.ellipse") }
+        }
+    }
+
+    @ViewBuilder
+    private func mapPreview(_ park: ForecastPark) -> some View {
+        let preview = map(park, expanded: false, camera: $previewCamera)
+            .frame(height: 330)
+            .clipShape(.rect(cornerRadius: 21))
+        if #available(iOS 18.0, *) {
+            preview.matchedTransitionSource(id: "park-map", in: mapTransition)
+        } else {
+            preview
+        }
+    }
+
+    @ViewBuilder
+    private var expandedMap: some View {
+        if let park = focus {
+            let expanded = map(park, expanded: true, camera: $expandedCamera)
+                .sheet(item: $expandedRide) { ride in detailSheet(ride) { expandedRide = nil } }
+            if #available(iOS 18.0, *) {
+                expanded.navigationTransition(.zoom(sourceID: "park-map", in: mapTransition))
+            } else {
+                expanded
+            }
+        }
+    }
+
+    private func map(_ park: ForecastPark, expanded: Bool, camera: Binding<MapCameraPosition>) -> some View {
+        let pins = (showsParkSummaries ? store.parks : visibleParks).map { item in
+            let data = store.data[item.id]
+            return ParkPins(park: item, snapshot: data?.snapshot(at: selectedTime, now: nowTick), rides: data?.rides ?? [])
+        }
+        return ZStack {
+            if expanded {
+                mapTiles(pins, expanded: expanded, camera: camera).ignoresSafeArea()
+            } else {
+                mapTiles(pins, expanded: expanded, camera: camera)
+            }
+        }
+        .overlay(alignment: .top) {
+            HStack(spacing: 8) {
+                Button { aerial.toggle() } label: {
+                    control(aerial ? "Street map" : "Aerial map", icon: aerial ? "map" : "globe.americas")
+                }
+                locationMenu(park, camera: camera)
+                if expanded { jumpMenu(overMap: true) }
+                Spacer(minLength: 4)
+                MapCompass(scope: expanded ? expandedControls : previewControls)
+                Button {
+                    if expanded {
+                        restorePreviewCamera()
+                        mapExpanded = false
+                    } else {
+                        expandedCamera = locationCamera(from: previewCamera, fallback: park)
+                        mapExpanded = true
+                    }
+                } label: {
+                    control(expanded ? "Close full-screen map" : "Expand map",
+                            icon: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(10)
+        }
+        .overlay(alignment: .bottom) {
+            if expanded {
+                timelineCard(park, compact: true)
+                    .frame(maxWidth: 440)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+
+    private func mapTiles(_ pins: [ParkPins], expanded: Bool, camera: Binding<MapCameraPosition>) -> some View {
+        Map(position: camera, interactionModes: .all, scope: expanded ? expandedControls : previewControls) {
+            if showsLocation && location.authorized { UserAnnotation() }
+            ForEach(pins) { group in
+                if showsParkSummaries || group.rides.isEmpty {
+                    Annotation(group.park.name, coordinate: coordinate(group.park)) {
+                        Button { jump(to: group.park) } label: { parkPin(group) }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("\(item.name), \(reading.label), \(pinSource(predicted: prediction != nil))")
+                    }
+                } else if let snapshot = group.snapshot {
+                    ForEach(group.rides) { ride in
+                        if let point = ride.coordinate, let reading = snapshot.readings[ride.id], reading.isComparable {
+                            Annotation(ride.name, coordinate: CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)) {
+                                Button {
+                                    playing = false
+                                    let selection = RideSelection(park: group.park, ride: ride)
+                                    if expanded { expandedRide = selection } else { selectedRide = selection }
+                                } label: {
+                                    WaitBadge(reading: reading, source: snapshot.source, compact: true)
+                                        .frame(minHeight: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(ride.name), \(reading.label), \(snapshot.source.rawValue)")
+                            }
                         }
                     }
                 }
             }
         }
         .mapStyle(aerial ? .imagery(elevation: .realistic) : .standard(elevation: .flat))
-        .onMapCameraChange(frequency: .onEnd) { lastCamera = $0.camera }
-        .accessibilityLabel("\(park.name) wait map")
-
-        return Group {
-            if expanded { map.ignoresSafeArea() } else { map }
+        .onMapCameraChange(frequency: .onEnd) { context in
+            if mapExpanded == expanded { cameraChanged(context) }
         }
-        .overlay(alignment: .top) {
-            HStack(spacing: 8) {
-                mapButton(aerial ? "Street map" : "3D aerial map", icon: aerial ? "map" : "globe.americas") {
-                    aerial.toggle()
-                }
-                mapButton("Recenter park", icon: "scope") { recenter(park) }
-                Spacer()
-                mapButton(expanded ? "Close full-screen map" : "Expand map",
-                          icon: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                    if let lastCamera { camera = .camera(lastCamera) }
-                    mapExpanded.toggle()
-                }
-            }
-            .padding(10)
-        }
-        .overlay(alignment: .bottom) {
-            if expanded {
-                if let day, !showingLive, let tick {
-                    timelinePicker(park, day, tick: tick, compact: true)
-                        .padding(12)
-                        .frame(maxWidth: 440)
-                        .background(.regularMaterial, in: .rect(cornerRadius: 16))
-                        .padding(12)
-                } else if showingLive {
-                    Label("Live waits", systemImage: "clock")
-                        .font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(12)
-                }
-            }
-        }
+        .accessibilityLabel("Park wait map")
     }
 
-    private func mapButton(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(label, systemImage: icon)
-                .labelStyle(.iconOnly)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .background(.regularMaterial, in: Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(label)
-    }
-
-    private func waitPanel(_ park: ForecastPark) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if showingLive, let liveWaits {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label("Live waits", systemImage: "clock")
-                            .font(.headline)
-                        Text("Checked at \(park.clock(Int(liveWaits.fetchedAt.timeIntervalSince1970))) · park time")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    ridesButton
-                }
-            } else if let day {
-                timeline(park, day)
-            }
-
-            if let dayError {
-                Label(dayError, systemImage: "exclamationmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Button("Retry recorded waits") { refresh += 1 }
-                    .font(.footnote.weight(.semibold))
-                    .disabled(loadingDay)
-            } else if loadingDay {
-                ProgressView("Loading recorded waits")
-                    .font(.footnote)
-            } else if showingLive, day?.state == "waiting" {
-                Text("Waiting for the first recorded waits.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            if date == nil, day?.snapshots.isEmpty != false {
-                if loadingLive && !showingLive {
-                    ProgressView("Loading live waits").font(.footnote)
-                } else if let liveError {
-                    Label(liveError, systemImage: "wifi.exclamationmark")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+    private func parkPin(_ group: ParkPins) -> some View {
+        let average = group.snapshot?.averageMinutes
+        return VStack(spacing: 3) {
+            Text(group.park.name).font(.caption.weight(.semibold)).lineLimit(2)
+            if let average {
+                Label("\(average) min avg", systemImage: "clock")
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(WaitPalette.color(average))
+            } else if store.requests[group.park.id] != nil {
+                ProgressView().controlSize(.small)
+            } else if group.snapshot != nil {
+                Text("No standby waits").font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background {
-            RoundedRectangle(cornerRadius: 22)
-                .fill(Color(.secondarySystemGroupedBackground))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22)
-                        .fill(.linearGradient(colors: [Color.accentColor.opacity(0.11), .clear],
-                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
-        }
+        .multilineTextAlignment(.center)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: .rect(cornerRadius: 12))
         .overlay {
-            RoundedRectangle(cornerRadius: 22)
-                .strokeBorder(Color.accentColor.opacity(0.20))
-                .allowsHitTesting(false)
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(group.snapshot?.source.isForecast == true ? Color.indigo : Color.accentColor.opacity(0.65))
         }
     }
 
-    private func timeline(_ park: ForecastPark, _ day: ForecastDay) -> some View {
+    private func control(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .background(.regularMaterial, in: Circle())
+            .accessibilityLabel(title)
+    }
+
+    private func locationMenu(_ park: ForecastPark, camera: Binding<MapCameraPosition>) -> some View {
+        Menu {
+            Button("Recenter park", systemImage: "scope") { jump(to: park) }
+            if showsLocation && location.authorized {
+                Button("Center on me", systemImage: "location.fill") {
+                    camera.wrappedValue = .userLocation(fallback: .camera(defaultCamera(park)))
+                }
+                Button("Follow my heading", systemImage: "location.north.line.fill") {
+                    camera.wrappedValue = .userLocation(followsHeading: true, fallback: .camera(defaultCamera(park)))
+                }
+                Button("Hide my location", systemImage: "location.slash") {
+                    if camera.wrappedValue.followsUserLocation { camera.wrappedValue = .camera(lastCamera ?? defaultCamera(park)) }
+                    showsLocation = false
+                }
+            } else if location.denied {
+                Button("Location settings", systemImage: "gear") {
+                    if let settings = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(settings) }
+                }
+            } else {
+                Button("Show my location", systemImage: "location") {
+                    showsLocation = true
+                    location.request()
+                    if location.authorized { camera.wrappedValue = .userLocation(fallback: .camera(defaultCamera(park))) }
+                }
+            }
+        } label: {
+            control("Map location options", icon: showsLocation && location.authorized ? "location.fill" : "scope")
+        }
+    }
+
+    private func waitsPanel(_ park: ForecastPark) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let tick {
-                timelinePicker(park, day, tick: tick)
-            }
-            if let latest = day.latestObservation {
-                Text("Last recorded \(park.clock(latest)) · park time")
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            if day.state == "closed" || day.state == "waiting" {
-                Text(day.state == "closed" ? "The park has no scheduled hours today." : "Waiting for the first recorded waits.")
-                    .foregroundStyle(.secondary)
-            }
+            timelineCard(park, compact: false)
             ViewThatFits(in: .horizontal) {
-                HStack {
-                    startButton(day, park: park)
-                    Spacer()
-                    ridesButton
+                HStack(alignment: .center) {
+                    WaitScale()
+                    Spacer(minLength: 8)
+                    attractionsButton
                 }
-                VStack(alignment: .leading) {
-                    startButton(day, park: park)
-                    ridesButton
+                VStack(alignment: .leading, spacing: 8) {
+                    WaitScale()
+                    attractionsButton
                 }
             }
-            if loadingForecast {
-                ProgressView("Generating forecast")
-                    .font(.footnote)
-            } else if let forecastError {
-                Text(forecastError).font(.footnote).foregroundStyle(.secondary)
-                Button("Retry Forecast") { retryForecast += 1 }
-                    .font(.footnote)
-            } else if let forecast {
-                Text(forecastDescription(forecast, park: park))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } else if day.state == "recorded" {
-                Text(day.modelAvailable ? "No forecast is available from the latest snapshot." : "Recorded waits are available. This park’s model is unpublished.")
+            if let status = dataStatus(park) {
+                Label(status, systemImage: "info.circle")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
     }
 
-    private func timelinePicker(_ park: ForecastPark, _ day: ForecastDay, tick: Int, compact: Bool = false) -> some View {
-        let time = park.clock(tick)
-        let source = frameLabel(day: day, tick: tick)
-        let isPrediction = predictionFrame != nil
-        let tint: Color = isPrediction ? .indigo : .accentColor
-        return VStack(spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(time)
-                    .font(.system(compact ? .title3 : .title2, design: .rounded).weight(.semibold).monospacedDigit())
-                Spacer(minLength: 12)
-                Label(source, systemImage: isPrediction ? "chart.line.uptrend.xyaxis" : "clock")
+    private var attractionsButton: some View {
+        Button("Attractions", systemImage: "list.bullet") { showsRides = true }
+            .buttonStyle(.bordered)
+            .disabled(focusedData?.rides.isEmpty != false)
+    }
+
+    private func timelineCard(_ park: ForecastPark, compact: Bool) -> some View {
+        let tint: Color = isForecast ? .indigo : .accentColor
+        return VStack(alignment: .leading, spacing: compact ? 2 : 6) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(park.clock(highlightedTime))
+                        .font(.system(compact ? .title3 : .title2, design: .rounded).weight(.semibold).monospacedDigit())
+                    Text(compact ? park.name : "Park time")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text(timelineLabel)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tint)
-            }
-            TimelineScrubber(index: $index, lastIndex: day.timeline.count - 1,
-                             tint: isPrediction ? .systemIndigo : UIColor(named: "AccentColor") ?? .systemOrange,
-                             spokenValue: "\(time), \(source)")
-                .frame(height: 44)
-            if !compact, let first = day.timeline.first, let last = day.timeline.last {
-                HStack {
-                    Text(park.clock(first))
-                    Spacer()
-                    Text(park.clock(last))
+                    .multilineTextAlignment(.trailing)
+                if selectedTime != nil {
+                    Button { jumpToLive() } label: {
+                        if compact { Image(systemName: "dot.radiowaves.left.and.right") }
+                        else { Label("Now", systemImage: "dot.radiowaves.left.and.right") }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Jump to live waits")
                 }
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+            }
+            if ticks.count > 1 {
+                HStack(spacing: 8) {
+                    Button {
+                        if playing { playing = false }
+                        else {
+                            if index >= ticks.count - 1 { selectedTime = ticks.first }
+                            playing = true
+                        }
+                    } label: {
+                        Image(systemName: playing ? "pause.fill" : "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .frame(width: 36, height: 36)
+                            .background(tint.opacity(0.12), in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(playing ? "Pause timeline" : "Play timeline")
+                    TimelineScrubber(index: index, lastIndex: ticks.count - 1, liveIndex: liveIndex, compact: compact,
+                                     playing: playing, spokenValue: "\(park.clock(highlightedTime)), \(timelineLabel)") { index in
+                        playing = false
+                        select(index)
+                    }
+                    .frame(height: 44)
+                    .background { timelineTrack }
+                }
+                if !compact, let first = ticks.first, let last = ticks.last {
+                    HStack {
+                        Text(park.clock(first))
+                        Spacer()
+                        Text(park.clock(last))
+                    }
+                    .padding(.leading, 52)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                }
             }
         }
-    }
-
-    private func frameLabel(day: ForecastDay, tick: Int) -> String {
-        if predictionFrame != nil { return forecast?.kind == "replay" ? "Replay forecast" : "Forecast" }
-        if observedFrame?.source == "observed" { return "Recorded" }
-        if observedFrame?.source == "interpolated" { return "Interpolated" }
-        return day.scheduled.contains(tick) ? "No observation" : "Scheduled break"
-    }
-
-    private func pinSource(predicted: Bool) -> String {
-        if showingLive { return "Live" }
-        if predicted { return "Forecast" }
-        return observedFrame?.source == "interpolated" ? "Interpolated" : "Recorded"
-    }
-
-    private func startButton(_ day: ForecastDay, park: ForecastPark) -> some View {
-        Button {
-            showStarts = true
-        } label: {
-            Label((start ?? forecast?.start ?? day.defaultStart).map { "Forecast from \(park.clock($0))" } ?? "Forecast Start",
-                  systemImage: "clock.arrow.circlepath")
+        .padding(compact ? 12 : 14)
+        .background(.regularMaterial, in: .rect(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18).strokeBorder(tint.opacity(0.26)).allowsHitTesting(false)
         }
-        .buttonStyle(.bordered)
-        .disabled(day.forecastStarts.isEmpty)
     }
 
-    private var ridesButton: some View {
-        Button("Attractions", systemImage: "list.bullet") { showRides = true }
-            .buttonStyle(.bordered)
-            .disabled(displayedRides.isEmpty)
+    private var timelineTrack: some View {
+        GeometryReader { geometry in
+            let width = max(geometry.size.width - 12, 0)
+            let split = CGFloat(liveIndex) / CGFloat(max(ticks.count - 1, 1))
+            let futureColor = Color.indigo.opacity(focusedData?.forecast == nil ? 0.20 : 0.58)
+            HStack(spacing: 0) {
+                Color.accentColor.opacity(0.63).frame(width: width * split)
+                futureColor.frame(width: width * (1 - split))
+            }
+            .frame(height: 5)
+            .clipShape(Capsule())
+            .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 
-    private func startPicker(_ day: ForecastDay, park: ForecastPark) -> some View {
+    private var timelineLabel: String {
+        if let source = focusedSnapshot?.source { return source.rawValue }
+        if selectedTime == nil { return "Live waits" }
+        return isForecast ? "No forecast" : "No observation"
+    }
+
+    private func dataStatus(_ park: ForecastPark) -> String? {
+        if store.requests[park.id] != nil && focusedData?.forecast == nil && !refreshing { return "Loading waits and forecast…" }
+        if focusedData?.dayFailed == true { return "Today’s recorded waits and forecast couldn’t load." }
+        if focusedData?.forecastFailed == true { return "The forecast couldn’t load. Pull down to refresh." }
+        if focusedData?.liveFailed == true, selectedTime == nil { return "The live feed couldn’t refresh." }
+        if focusedData?.day?.state == "closed" { return "The park has no scheduled hours today." }
+        if focusedData?.day?.modelAvailable == false { return "A forecast is unavailable for this park." }
+        if focusedData?.day?.state == "waiting" { return "The forecast will appear after the first recorded waits." }
+        return nil
+    }
+
+    private func attractions(_ park: ForecastPark) -> some View {
         NavigationStack {
             List {
-                Button {
-                    chooseStart(nil)
-                } label: {
-                    Label("Automatic", systemImage: start == nil ? "checkmark" : "clock")
-                }
-                Section("Available times · park time") {
-                    ForEach(day.forecastStarts.reversed(), id: \.self) { choice in
-                        Button { chooseStart(choice) } label: {
-                            HStack {
-                                Text(park.clock(choice)).monospacedDigit()
-                                Spacer()
-                                if start == choice { Image(systemName: "checkmark") }
+                let rides = (focusedData?.rides ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+                ForEach(rides) { ride in
+                    NavigationLink {
+                        detail(RideSelection(park: park, ride: ride))
+                    } label: {
+                        LabeledContent {
+                            if let snapshot = focusedSnapshot, let reading = snapshot.readings[ride.id] {
+                                WaitBadge(reading: reading, source: snapshot.source, compact: false)
+                            } else {
+                                Text("No wait reported").foregroundStyle(.secondary)
                             }
+                        } label: {
+                            Text(ride.name)
                         }
                     }
                 }
             }
-            .navigationTitle("Forecast Start")
+            .searchable(text: $query, prompt: "Find an attraction")
+            .navigationTitle(park.name)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { showStarts = false } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsRides = false } } }
         }
     }
 
-    private var visibleRides: [ForecastRide] {
-        displayedRides.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    private func detail(_ selection: RideSelection) -> some View {
+        ForecastRideDetail(ride: selection.ride, park: selection.park, data: store.data[selection.park.id],
+                           selectedTime: selectedTime, now: nowTick)
     }
 
-    private func rideRow(_ item: ForecastRide) -> some View {
-        let prediction = showingLive ? nil : predictionFrame?.reading(item.id)
-        let actual = showingLive ? liveWaits?.readings[item.id] : observedFrame?.reading(item.id)
-        return HStack {
-            Text(item.name)
-            Spacer()
-            if let prediction {
-                VStack(alignment: .trailing) {
-                    Text(prediction.label).foregroundStyle(.purple)
-                    if observedFrame?.source == "observed", let actual, let error = prediction.errorLabel(comparedWith: actual) {
-                        Text(error).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            } else {
-                Text(actual?.label ?? "—").foregroundStyle(.secondary)
-            }
+    private func detailSheet(_ selection: RideSelection, dismiss: @escaping () -> Void) -> some View {
+        NavigationStack {
+            detail(selection)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: dismiss) } }
         }
     }
 
-    @ViewBuilder
-    private func rideDetail(_ item: ForecastRide, park: ForecastPark) -> some View {
-        if showingLive, let liveWaits {
-            List {
-                Section("Live wait") {
-                    LabeledContent("Standby", value: liveWaits.readings[item.id]?.label ?? "No wait reported")
-                    LabeledContent("Checked at", value: park.clock(Int(liveWaits.fetchedAt.timeIntervalSince1970)))
-                }
-            }
-            .navigationTitle(item.name)
-            .navigationBarTitleDisplayMode(.inline)
-        } else if let day {
-            ForecastRideDetail(item: item, park: park, day: day, forecast: forecast, selected: tick)
+    private func initialize() async {
+        await store.loadParks()
+        if lastCamera == nil, let focus { jump(to: focus) }
+    }
+
+    private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        async let minimum: Void? = try? Task.sleep(for: .milliseconds(400))
+        await store.load(visibleParks.map(\.id), force: true)
+        _ = await minimum
+        now = Date()
+    }
+
+    private func jumpToLive() {
+        playing = false
+        now = Date()
+        selectedTime = nil
+    }
+
+    private func select(_ index: Int) {
+        guard ticks.indices.contains(index) else { return }
+        selectedTime = index == liveIndex ? nil : ticks[index]
+    }
+
+    private func play() async {
+        guard playing else { return }
+        let first = index
+        let started = ContinuousClock.now
+        while !Task.isCancelled && playing && !ticks.isEmpty {
+            let elapsed = started.duration(to: .now).components
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            let next = min(first + Int(seconds / 0.35), ticks.count - 1)
+            select(next)
+            if next >= ticks.count - 1 { playing = false; return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
     }
 
-    private func recenter(_ park: ForecastPark) {
-        let center = CLLocationCoordinate2D(latitude: park.latitude, longitude: park.longitude)
-        let position = MapCamera(centerCoordinate: center, distance: 1250, heading: 0, pitch: aerial ? 35 : 0)
-        camera = .camera(position)
-        lastCamera = position
+    private func jump(to park: ForecastPark) {
+        if focusedParkID != park.id { playing = false }
+        focusedParkID = park.id
+        viewport = nil
+        showsParkSummaries = false
+        let camera = defaultCamera(park)
+        lastCamera = camera
+        if mapExpanded { expandedCamera = .camera(camera) }
+        else { previewCamera = .camera(camera) }
     }
 
-    private func selectDay(_ date: String?) {
-        guard self.date != date else { return }
-        resetDay()
-        self.date = date
-    }
-
-    private func resetDay() {
-        day = nil
-        etag = nil
-        forecast = nil
-        start = nil
-        index = 0
-        dayError = nil
-        forecastError = nil
-        refresh += 1
-    }
-
-    @MainActor
-    private func reloadLive(_ request: LiveRequest?) async {
-        liveError = nil
-        loadingLive = request != nil
-        guard let request else { return }
-        defer { if liveRequest == request { loadingLive = false } }
-        do {
-            let value = try await client.liveWaits(park: request.park)
-            try Task.checkCancellation()
-            guard liveRequest == request else { return }
-            liveWaits = value
-        } catch {
-            guard !Task.isCancelled, liveRequest == request else { return }
-            liveError = "Couldn’t refresh live waits. Try refreshing again."
+    private func cameraChanged(_ context: MapCameraUpdateContext) {
+        lastCamera = context.camera
+        viewport = context.region
+        showsParkSummaries = context.camera.distance > 22_000
+        guard !showsParkSummaries else { return }
+        let center = context.camera.centerCoordinate
+        let origin = MKMapPoint(center)
+        if let nearest = store.parks.min(by: { MKMapPoint(coordinate($0)).distance(to: origin) < MKMapPoint(coordinate($1)).distance(to: origin) }),
+           MKMapPoint(coordinate(nearest)).distance(to: origin) < 2_500, nearest.id != focusedParkID {
+            focusedParkID = nearest.id
+            playing = false
         }
     }
 
-    private func chooseStart(_ timestamp: Int?) {
-        if start != timestamp {
-            start = timestamp
-            forecast = nil
-            forecastError = nil
-        }
-        if let timestamp, let newIndex = day?.timeline.firstIndex(of: timestamp) {
-            index = Double(newIndex)
-        }
-        showStarts = false
+    private func restorePreviewCamera() {
+        guard let park = focus else { return }
+        previewCamera = locationCamera(from: expandedCamera, fallback: park)
     }
 
-    @MainActor
-    private func reloadDay(_ request: DayRequest) async {
-        loadingDay = true
-        dayError = nil
-        defer { if dayRequest == request { loadingDay = false } }
-        do {
-            if parks.isEmpty {
-                let options = try await client.parks()
-                try Task.checkCancellation()
-                guard dayRequest == request else { return }
-                parks = options
-                if let park { recenter(park) }
-                else if let first = options.first {
-                    parkID = first.slug
-                    recenter(first)
-                    return
-                }
-            }
-            let followLatest = tick == nil || tick == day?.latestObservation
-            let priorTick = tick
-            let response = try await client.day(park: request.park, date: request.date, etag: etag)
-            try Task.checkCancellation()
-            guard dayRequest == request else { return }
-            if let (newDay, newETag) = response {
-                if day?.date != newDay.date {
-                    forecast = nil
-                    start = nil
-                }
-                day = newDay
-                etag = newETag
-                let target = followLatest ? newDay.latestObservation : priorTick
-                index = Double(target.flatMap { newDay.timeline.firstIndex(of: $0) } ?? 0)
-            } else if forecastError != nil {
-                retryForecast += 1
-            }
-        } catch {
-            guard !Task.isCancelled, dayRequest == request else { return }
-            dayError = error.localizedDescription
-        }
+    private func locationCamera(from position: MapCameraPosition, fallback park: ForecastPark) -> MapCameraPosition {
+        position.followsUserLocation ? position : .camera(lastCamera ?? defaultCamera(park))
     }
 
-    @MainActor
-    private func reloadForecast(_ request: PredictionRequest?) async {
-        loadingForecast = request != nil
-        forecastError = nil
-        guard let request else { forecast = nil; return }
-        defer { if predictionRequest == request { loadingForecast = false } }
-        do {
-            let value = try await client.forecast(park: request.park, date: request.date, start: request.start)
-            try Task.checkCancellation()
-            guard request == predictionRequest else { return }
-            forecast = value
-        } catch {
-            guard !Task.isCancelled, request == predictionRequest else { return }
-            forecastError = error.localizedDescription
-        }
+    private func defaultCamera(_ park: ForecastPark) -> MapCamera {
+        MapCamera(centerCoordinate: coordinate(park), distance: 1_650, heading: 0, pitch: aerial ? 26 : 0)
+    }
+
+    private func coordinate(_ park: ForecastPark) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: park.latitude, longitude: park.longitude)
+    }
+
+    private func contains(_ park: ForecastPark, in region: MKCoordinateRegion) -> Bool {
+        let rawLongitude = abs(park.longitude - region.center.longitude)
+        let longitude = min(rawLongitude, 360 - rawLongitude)
+        return abs(park.latitude - region.center.latitude) <= region.span.latitudeDelta / 2 + 0.025
+            && longitude <= region.span.longitudeDelta / 2 + 0.025
+    }
+
+    private func todayLabel(_ park: ForecastPark) -> String {
+        var style = Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: park.timeZone)
+        style.calendar.timeZone = park.timeZone
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = park.timeZone
+        format.dateFormat = "yyyy-MM-dd"
+        let dayKey = focusedData?.day?.date
+        let date = dayKey.flatMap { format.date(from: $0) } ?? now
+        return "Today · \(date.formatted(style))"
+    }
+}
+
+@MainActor
+@Observable
+private final class ForecastMapLocation: NSObject, @preconcurrency CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var authorization: CLAuthorizationStatus = .notDetermined
+
+    override init() {
+        super.init()
+        authorization = manager.authorizationStatus
+        manager.delegate = self
+    }
+
+    var authorized: Bool { authorization == .authorizedWhenInUse || authorization == .authorizedAlways }
+    var denied: Bool { authorization == .denied || authorization == .restricted }
+
+    func request() { if authorization == .notDetermined { manager.requestWhenInUseAuthorization() } }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        authorization = manager.authorizationStatus
     }
 }
 
 private struct TimelineScrubber: UIViewRepresentable {
-    @Binding var index: Double
+    let index: Int
     let lastIndex: Int
-    let tint: UIColor
+    let liveIndex: Int
+    let compact: Bool
+    let playing: Bool
     let spokenValue: String
+    let onChange: (Int) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(index: $index) }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UISlider {
+    func makeUIView(context: Context) -> FiveMinuteSlider {
         let slider = FiveMinuteSlider()
         slider.accessibilityLabel = "Operating day timeline"
+        slider.accessibilityIdentifier = compact ? "expanded-timeline" : "operating-timeline"
+        slider.minimumTrackTintColor = .clear
+        slider.maximumTrackTintColor = .clear
         slider.addTarget(context.coordinator, action: #selector(Coordinator.scrub(_:)), for: .valueChanged)
         slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
         slider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return slider
     }
 
-    func updateUIView(_ slider: UISlider, context: Context) {
-        context.coordinator.index = $index
+    func updateUIView(_ slider: FiveMinuteSlider, context: Context) {
+        context.coordinator.onChange = onChange
         let maximum = Float(max(1, lastIndex))
         if slider.maximumValue != maximum { slider.maximumValue = maximum }
-        if !slider.isTracking { slider.value = Float(index) }
-        slider.isEnabled = lastIndex > 0
+        if !slider.isTracking && slider.value != Float(index) { slider.setValue(Float(index), animated: playing) }
         slider.accessibilityValue = spokenValue
-        if slider.thumbTintColor != tint {
-            slider.minimumTrackTintColor = tint
-            slider.maximumTrackTintColor = tint.withAlphaComponent(0.20)
-            slider.thumbTintColor = tint
-        }
+        let copper = UIColor(named: "AccentColor") ?? .systemOrange
+        let tint: UIColor = index > liveIndex ? .systemIndigo : copper
+        if slider.thumbTintColor != tint { slider.thumbTintColor = tint }
     }
 
     @MainActor
     final class Coordinator: NSObject {
-        var index: Binding<Double>
+        var onChange: ((Int) -> Void)?
 
-        init(index: Binding<Double>) { self.index = index }
-
-        @objc func scrub(_ slider: UISlider) {
-            index.wrappedValue = Double(slider.value.rounded())
-        }
+        @objc func scrub(_ slider: UISlider) { onChange?(Int(slider.value.rounded())) }
     }
 
-    private final class FiveMinuteSlider: UISlider {
+    final class FiveMinuteSlider: UISlider {
         override func accessibilityIncrement() { step(by: 1) }
         override func accessibilityDecrement() { step(by: -1) }
 
         private func step(by offset: Float) {
             value = min(max(value.rounded() + offset, minimumValue), maximumValue)
             sendActions(for: .valueChanged)
-        }
-    }
-}
-
-private func dateLabel(_ key: String, park: ForecastPark) -> String {
-    let parser = DateFormatter()
-    parser.locale = Locale(identifier: "en_US_POSIX")
-    parser.timeZone = park.timeZone
-    parser.dateFormat = "yyyy-MM-dd"
-    guard let date = parser.date(from: key) else { return key }
-    return date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: park.timeZone))
-}
-
-private func forecastDescription(_ forecast: WaitForecast, park: ForecastPark) -> String {
-    var description = forecast.kind == "replay" ? "Replay forecast" : "Issued forecast"
-    description += " · \(forecast.modelName)"
-    if forecast.split == "train" { description += " · Model trained on this date" }
-    if forecast.split == "validation" { description += " · Model validated on this date" }
-    let formatter = ISO8601DateFormatter()
-    if let inputTime = formatter.date(from: forecast.asOf) {
-        description += " · Input through \(park.clock(Int(inputTime.timeIntervalSince1970)))"
-    }
-    if let issuedAt = forecast.issuedAt {
-        if let time = formatter.date(from: issuedAt) {
-            description += " · Issued \(park.clock(Int(time.timeIntervalSince1970)))"
-        }
-    }
-    return description
-}
-
-private struct ForecastHistory: View {
-    @Environment(\.dismiss) private var dismiss
-    let client: ForecastClient
-    let park: ForecastPark
-    let selected: String?
-    let select: (String?) -> Void
-    @State private var dates: [ForecastDates.Day] = []
-    @State private var next: String?
-    @State private var loading = false
-    @State private var error: String?
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Button { open(nil) } label: {
-                    Label("Today", systemImage: selected == nil ? "checkmark" : "clock")
-                }
-                Section("Recorded operating days") {
-                    ForEach(dates) { day in
-                        Button { open(day.date) } label: {
-                            HStack {
-                                Text(dateLabel(day.date, park: park))
-                                Spacer()
-                                if day.complete == false { Text("Partial").font(.caption).foregroundStyle(.secondary) }
-                                if selected == day.date { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                    if loading {
-                        ProgressView()
-                    } else if let error {
-                        Text(error).foregroundStyle(.secondary)
-                        Button("Try Again") { Task { await load() } }
-                    } else if next != nil {
-                        Button("Earlier Dates") { Task { await load() } }
-                    } else if dates.isEmpty {
-                        Text("No earlier dates available").foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("History")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
-        }
-        .task { await load() }
-    }
-
-    private func open(_ date: String?) {
-        select(date)
-        dismiss()
-    }
-
-    @MainActor
-    private func load() async {
-        guard !loading else { return }
-        loading = true
-        error = nil
-        defer { loading = false }
-        do {
-            let page = try await client.dates(park: park.slug, before: next)
-            let ids = Set(dates.map(\.id))
-            dates.append(contentsOf: page.dates.filter { !ids.contains($0.id) })
-            next = page.next
-        } catch {
-            guard !Task.isCancelled else { return }
-            self.error = error.localizedDescription
-        }
-    }
-}
-
-private struct ForecastRideDetail: View {
-    private struct Point {
-        let tick: Int
-        let reading: ForecastReading
-        let segment: Int
-
-        var date: Date { Date(timeIntervalSince1970: TimeInterval(tick)) }
-    }
-
-    let item: ForecastRide
-    let park: ForecastPark
-    let day: ForecastDay
-    let forecast: WaitForecast?
-    let selected: Int?
-    @State private var inspected: Date?
-
-    private var tick: Int? {
-        if let inspected {
-            return day.timeline.min { abs(Double($0) - inspected.timeIntervalSince1970) < abs(Double($1) - inspected.timeIntervalSince1970) }
-        }
-        return selected
-    }
-
-    var body: some View {
-        let recorded = points(day.snapshots.filter { $0.source == "observed" })
-        let predicted = points(forecast?.snapshots ?? [])
-        List {
-            Section("Wait time · park time") {
-                if recorded.isEmpty && predicted.isEmpty {
-                    Text("No numeric wait times available for this attraction.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    chart(recorded: recorded, predicted: predicted)
-                    HStack(spacing: 16) {
-                        Label("Recorded", systemImage: "line.diagonal")
-                        if !predicted.isEmpty { Label("Forecast", systemImage: "waveform.path").foregroundStyle(.purple) }
-                    }
-                    .font(.caption)
-                }
-            }
-            if let tick {
-                comparison(at: tick)
-            }
-        }
-        .navigationTitle(item.name)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func chart(recorded: [Point], predicted: [Point]) -> some View {
-        Chart {
-            ForEach(recorded, id: \.tick) { point in
-                if let wait = point.reading.wait?.numericMinutes {
-                    LineMark(x: .value("Time", point.date), y: .value("Recorded wait", wait),
-                             series: .value("Series", "recorded-\(point.segment)"))
-                        .foregroundStyle(Color.accentColor)
-                        .symbol(.circle)
-                }
-            }
-            ForEach(predicted, id: \.tick) { point in
-                if let wait = point.reading.wait?.numericMinutes {
-                    if let low = point.reading.p10?.numericMinutes, let high = point.reading.p90?.numericMinutes {
-                        AreaMark(x: .value("Time", point.date), yStart: .value("Low", low), yEnd: .value("High", high),
-                                 series: .value("Range", point.segment))
-                            .foregroundStyle(Color.purple.opacity(0.13))
-                    }
-                    LineMark(x: .value("Time", point.date), y: .value("Forecast wait", wait),
-                             series: .value("Series", "forecast-\(point.segment)"))
-                        .foregroundStyle(Color.purple)
-                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                        .symbol(.diamond)
-                }
-            }
-            if let tick {
-                RuleMark(x: .value("Selected time", Date(timeIntervalSince1970: TimeInterval(tick))))
-                    .foregroundStyle(Color.secondary.opacity(0.5))
-            }
-        }
-        .chartXAxis {
-            AxisMarks { axis in
-                AxisGridLine()
-                AxisTick()
-                AxisValueLabel {
-                    if let date = axis.as(Date.self) { Text(park.clock(Int(date.timeIntervalSince1970))) }
-                }
-            }
-        }
-        .chartXSelection(value: $inspected)
-        .frame(height: 220)
-    }
-
-    private func comparison(at tick: Int) -> some View {
-        let actualFrame = day.snapshots.first { $0.timestamp == tick }
-        let actual = actualFrame?.reading(item.id)
-        let predicted = forecast?.snapshots.first { $0.timestamp == tick && day.scheduled.contains(tick) }?.reading(item.id)
-        return Section(park.clock(tick)) {
-            if let actual {
-                LabeledContent(actualFrame?.source == "interpolated" ? "Interpolated" : "Recorded", value: actual.label)
-            } else {
-                LabeledContent("Recorded", value: "No observation")
-            }
-            if let predicted {
-                LabeledContent(forecast?.kind == "replay" ? "Replay forecast" : "Forecast", value: predicted.label)
-                if let low = predicted.p10?.numericMinutes, let high = predicted.p90?.numericMinutes {
-                    LabeledContent("Forecast range", value: "\(low)–\(high) min")
-                }
-                if actualFrame?.source == "observed", let actual, let error = predicted.errorLabel(comparedWith: actual) {
-                    LabeledContent("Comparison", value: error)
-                }
-            }
-        }
-    }
-
-    private func points(_ frames: [ForecastFrame]) -> [Point] {
-        let operating = Set(day.scheduled)
-        var last: Int?
-        var segment = 0
-        return frames.compactMap { frame in
-            guard operating.contains(frame.timestamp), let reading = frame.reading(item.id),
-                  reading.wait?.numericMinutes != nil else { return nil }
-            if last.map({ frame.timestamp - $0 != 300 }) == true { segment += 1 }
-            last = frame.timestamp
-            return Point(tick: frame.timestamp, reading: reading, segment: segment)
         }
     }
 }
