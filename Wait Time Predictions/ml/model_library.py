@@ -16,7 +16,7 @@ from ml.data import TOKEN_LABELS
 from ml.parks import settings_for
 
 
-def split_preview(app, percentages=None):
+def split_preview(app, percentages=None, *, method="random_days"):
     from ml.train import split_dates
 
     values = [config.TRAIN_SPLIT * 100, config.VAL_SPLIT * 100, config.TEST_SPLIT * 100] if percentages is None else percentages
@@ -26,11 +26,11 @@ def split_preview(app, percentages=None):
     dataset = app.dataset() if app.settings.DATASET.exists() else {"days": {}}
     dates = sorted(key for key, day in dataset["days"].items() if len(day["timestamps"]) >= 2)
     try:
-        groups = split_dates(dates, *fractions, seed=app.settings.SEED)
+        groups = split_dates(dates, *fractions, seed=app.settings.SEED, method=method)
     except ValueError as error:
         return {"available_days": len(dates), "percentages": values, "ready": False, "error": str(error)}
     return {"available_days": len(dates), "percentages": values, "ready": True,
-            "method": "random_days", "seed": app.settings.SEED,
+            "method": method, "seed": app.settings.SEED,
             "groups": [{"name": name, "count": len(group), "first_date": group[0] if group else None,
                         "last_date": group[-1] if group else None, "dates": group}
                        for name, group in zip(("train", "validation", "test"), groups)]}
@@ -340,12 +340,15 @@ class ModelLibrary:
             pass
         return None
 
-    def catalog(self, app, percentages=None):
+    def catalog(self, app, percentages=None, *, method="random_days"):
+        from ml.weather import PILOT_STATIONS
+
         models = [self.summary(app, identifier, path) for identifier, path in self.paths(app).items() if path.is_file()]
         models.sort(key=lambda model: model["modified_at"], reverse=True)
         return {"models": models, "active_model": next((model["id"] for model in models if model["active"]), None),
                 "deleted": self.deleted_models(app),
-                "preview": split_preview(app, percentages),
+                "preview": split_preview(app, percentages, method=method),
+                "weather_available": app.park.slug in PILOT_STATIONS,
                 "storage": {"Cached dataset (.json.gz)": str(app.settings.DATASET.resolve()),
                             "Raw history (.json.gz)": str((app.settings.DATASET.parent / "themeparks-history").resolve()),
                             "Models and test reports": str(self.folder(app).resolve()),

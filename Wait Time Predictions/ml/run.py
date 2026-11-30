@@ -21,6 +21,7 @@ from ml.data import (
 )
 from ml.model import build_model, select_device
 from ml.availability import decode_availability, wait_quantiles
+from ml.weather import future_features, load_weather, observed_features
 
 
 def summarize_probabilities(probabilities, rides, timestamps, initial_tokens):
@@ -146,7 +147,30 @@ def forecast_boundary(day, opening_date, start_time, park_timezone=PARK_TIMEZONE
     return count, cutoff
 
 
-def predict(settings=config, target_time=None, *, print_output=True, day_override=None, start_timestamp=None):
+def prediction_weather(settings, park, key, first_tick, origin, mode, *, live=None):
+    if live is None:
+        now = datetime.now(timezone.utc).timestamp()
+        live = now - 24 * 3600 < first_tick <= now
+    if not live:
+        cached = load_weather(settings, key)
+        if cached.payload is not None:
+            return cached
+    from ml.weather_data import prediction_provider
+
+    return prediction_provider().prediction(park, first_tick, origin, mode, live=live)
+
+
+def weather_forecast_features(history, future, park_timezone, weather, mode, device):
+    encoder = observed_features(time_features(history[1:] + future[:1], park_timezone), weather, history)
+    query = time_features(future, park_timezone)
+    if mode == "observed-and-forecast":
+        query = future_features(query, weather, history[-1], future)
+    return (torch.tensor(query, dtype=torch.float32, device=device),
+            torch.tensor(encoder, dtype=torch.float32, device=device))
+
+
+def predict(settings=config, target_time=None, *, print_output=True, day_override=None, start_timestamp=None,
+            weather=None):
     if (settings.STEPS is not None and settings.STEPS < 1) or settings.SAMPLES < 1 or settings.TEMPERATURE <= 0:
         raise ValueError("Steps, samples, and temperature must be positive")
     torch.manual_seed(settings.SEED)
@@ -208,11 +232,21 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
         if steps <= 0:
             steps = 24
     future = [cutoff + TICK_SECONDS * step for step in range(steps)]
-    features = torch.tensor(time_features(timestamps[1:] + future, park_timezone), dtype=torch.float32, device=device)
+    weather_mode = getattr(model, "weather_mode", "off")
+    feature_options = {}
+    if weather_mode == "off":
+        features = torch.tensor(time_features(timestamps[1:] + future, park_timezone),
+                                dtype=torch.float32, device=device)
+    else:
+        weather = weather if weather is not None else prediction_weather(
+            settings, park, key, timestamps[0], timestamps[-1], weather_mode)
+        features, feature_options["encoder_features"] = weather_forecast_features(
+            timestamps, future, park_timezone, weather, weather_mode, device)
     direct = hasattr(model, "forecast_probabilities")
     if direct:
         probabilities = model.forecast_probabilities(tokens.to(device), features, steps=steps,
-                                                     temperature=settings.TEMPERATURE, history_timestamps=timestamps)
+                                                     temperature=settings.TEMPERATURE, history_timestamps=timestamps,
+                                                     **feature_options)
         snapshots = summarize_probabilities(probabilities, checkpoint["rides"], future, tokens[-1])
     else:
         paths = model.forecast(tokens.to(device), features,
@@ -227,6 +261,8 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
               "day": key, "timezone": park.timezone, "prediction_start": datetime.fromtimestamp(cutoff, timezone.utc).isoformat(),
               "samples": settings.SAMPLES, "forecast_method": "direct_probabilities" if direct else "sampled_paths",
               "snapshots": snapshots}
+    if weather_mode != "off":
+        result["weather_revision"] = weather.revision
     if print_output:
         print_predictions(result)
     return result

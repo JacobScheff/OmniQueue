@@ -4,6 +4,7 @@ import math
 import random
 import sys
 import time
+from itertools import repeat
 from pathlib import Path
 
 import numpy as np
@@ -23,18 +24,19 @@ from ml.data import (
 )
 from ml.model import build_model, select_device, token_loss
 from ml.availability import advance_ages, fit_breakdown_hazards
+from ml.weather import PILOT_STATIONS, WEATHER_ARCHITECTURE, WEATHER_MODES, load_weather, observed_features
 
 
 class Days(Dataset):
     """Each sequence starts with the first observation of its operating day."""
 
-    def __init__(self, days, rides, park_timezone=None):
+    def __init__(self, days, rides, park_timezone=None, *, weather_days=None, forecast_weather=False):
         self.days = []
-        for day in days:
+        paired_days = zip(days, repeat(None)) if weather_days is None else zip(days, weather_days, strict=True)
+        for day, weather in paired_days:
             tokens = align_day(day, rides)
             if len(tokens) < 2:
                 continue
-            features = torch.tensor(time_features(day["timestamps"], **({"park_timezone": park_timezone} if park_timezone else {})), dtype=torch.float32)
             timestamps = np.asarray(day["timestamps"], dtype=np.int64)
             if np.any(np.diff(timestamps) <= 0):
                 raise ValueError("Day timestamps must be strictly increasing")
@@ -43,16 +45,22 @@ class Days(Dataset):
             # An interpolated value may depend on a later endpoint. Do not let
             # it enter prefix encodings or pretend it is an observed target.
             interpolated = day.get("interpolated_ticks", {})
-            for index, timestamp in enumerate(day["timestamps"]):
+            for tick_index, timestamp in enumerate(day["timestamps"]):
                 if str(timestamp) in interpolated:
-                    if index < len(inputs):
-                        inputs[index] = UNKNOWN
-                    if index:
-                        targets[index - 1] = UNKNOWN
+                    if tick_index < len(inputs):
+                        inputs[tick_index] = UNKNOWN
+                    if tick_index:
+                        targets[tick_index - 1] = UNKNOWN
             # Retain earlier history across scheduled breaks, while excluding
             # transitions whose target is more than five minutes away.
             targets[np.diff(timestamps) != TICK_SECONDS] = UNKNOWN
-            self.days.append((inputs, features[1:], targets))
+            calendar = time_features(timestamps[1:], **({"park_timezone": park_timezone} if park_timezone else {}))
+            if weather is None:
+                features = torch.tensor(calendar, dtype=torch.float32)
+                self.days.append((inputs, features, targets))
+            else:
+                features = torch.tensor(observed_features(calendar, weather, timestamps[:-1]), dtype=torch.float32)
+                self.days.append((inputs, features, targets, (weather, timestamps) if forecast_weather else None))
 
     def __len__(self):
         return len(self.days)
@@ -63,16 +71,17 @@ class Days(Dataset):
 
 def collate_days(days):
     """Pad shorter days. UNKNOWN targets are excluded from the loss."""
-    inputs, features, targets = zip(*days)
-    return (
+    inputs, features, targets = zip(*(day[:3] for day in days))
+    padded = (
         pad_sequence(inputs, batch_first=True, padding_value=UNKNOWN),
         pad_sequence(features, batch_first=True),
         pad_sequence(targets, batch_first=True, padding_value=UNKNOWN),
     )
+    return (*padded, tuple(day[3] for day in days)) if len(days[0]) == 4 else padded
 
 
-def split_dates(dates, train_fraction, val_fraction, test_fraction, *, seed=config.SEED):
-    """Randomly assign whole days, reproducibly, keeping enabled splits nonempty."""
+def split_dates(dates, train_fraction, val_fraction, test_fraction, *, seed=config.SEED, method="random_days"):
+    """Partition whole days, keeping enabled splits nonempty."""
     fractions = (train_fraction, val_fraction, test_fraction)
     if (any(not math.isfinite(value) or value < 0 for value in fractions)
             or train_fraction <= 0 or not math.isclose(sum(fractions), 1.0, abs_tol=1e-9)):
@@ -94,7 +103,10 @@ def split_dates(dates, train_fraction, val_fraction, test_fraction, *, seed=conf
                     key=lambda i: targets[i] - counts[i])
         counts[index] += 1
     train_end, val_end = counts[0], counts[0] + counts[1]
-    random.Random(seed).shuffle(dates)
+    if method == "random_days":
+        random.Random(seed).shuffle(dates)
+    elif method != "chronological":
+        raise ValueError("Choose a random or chronological day split")
     # Sorting within a group keeps logs readable; membership is randomized.
     return tuple(sorted(group) for group in (dates[:train_end], dates[train_end:val_end], dates[val_end:]))
 
@@ -157,7 +169,8 @@ def rollout_loss(model, tokens, features, targets, logits, states, *, steps, ori
     return total / steps
 
 
-def horizon_loss(model, tokens, features, targets, states, *, horizons, origins, ordinal_weight=0.0):
+def horizon_loss(model, tokens, features, targets, states, *, horizons, origins, ordinal_weight=0.0,
+                 weather_days=None):
     """Supervise lead queries using only the saved state at each observed origin."""
     valid = ((targets >= 0) & (targets <= (CLOSED if model.predict_closed else DOWN))).any(-1)
     rows, starts, leads = [], [], []
@@ -181,8 +194,19 @@ def horizon_loss(model, tokens, features, targets, states, *, horizons, origins,
         return states[..., 0].sum() * 0
     rows, starts, leads = torch.cat(rows), torch.cat(starts), torch.cat(leads)
     end = starts + leads - 1
+    target_features = features[rows, end, :6]
+    if weather_days and weather_days[0] is not None:
+        queries = torch.stack((rows, starts, end), dim=1).tolist()
+        forecast = []
+        for row, start, target in queries:
+            weather, ticks = weather_days[row]
+            forecast.append(weather.future(ticks[start], [ticks[target + 1]])[0])
+        future_weather = target_features.new_tensor(forecast)
+        if model.training:
+            future_weather *= (torch.rand(len(queries), 1, device=tokens.device) >= .1)
+        target_features = torch.cat((target_features, future_weather), dim=-1)
     logits = model.horizon_logits(states[:, rows, starts].contiguous(), tokens[rows, starts],
-                                  features[rows, end].unsqueeze(1), leads.unsqueeze(1))[:, 0]
+                                  target_features.unsqueeze(1), leads.unsqueeze(1))[:, 0]
     return token_loss(logits, targets[rows, end], predict_closed=model.predict_closed,
                       ordinal_weight=ordinal_weight)[0]
 
@@ -199,10 +223,12 @@ def epoch(model, loader, device, optimizer=None, *, ordinal_weight=0.0, rollout_
     total_nll = torch.zeros((), device=device)
     total_rollout = torch.zeros((), device=device)
     total_horizon = torch.zeros((), device=device)
-    for tokens, features, targets in loader:
+    for tokens, features, targets, *context in loader:
         tokens = tokens.to(device, non_blocking=True)
         features = features.to(device, non_blocking=True)
         targets = targets.to(device, non_blocking=True)
+        if training and context:
+            features[..., 6:] *= (torch.rand(len(tokens), 1, 1, device=device) >= .1)
         with torch.set_grad_enabled(training):
             direct = horizon_weight and hasattr(model, "horizon_logits")
             logits, states = (model(tokens, features, return_state_sequence=True)
@@ -219,7 +245,8 @@ def epoch(model, loader, device, optimizer=None, *, ordinal_weight=0.0, rollout_
             direct_loss = logits.new_zeros(())
             if direct:
                 direct_loss = horizon_loss(model, tokens, features, targets, states, horizons=horizons,
-                                           origins=horizon_origins, ordinal_weight=ordinal_weight)
+                                           origins=horizon_origins, ordinal_weight=ordinal_weight,
+                                           weather_days=context[0] if context else None)
                 loss = loss + horizon_weight * direct_loss
             if training and count.item():
                 optimizer.zero_grad(set_to_none=True)
@@ -301,9 +328,17 @@ def train(settings=config):
     dates = sorted(day for day, row in dataset["days"].items() if len(row["timestamps"]) >= 2)
     if not dates:
         raise ValueError("Dataset contains no complete days with at least two snapshots")
+    weather_mode = getattr(settings, "WEATHER_MODE", "off")
+    split_method = getattr(settings, "SPLIT_METHOD", "random_days")
+    if weather_mode not in WEATHER_MODES:
+        raise ValueError("Choose a supported weather input mode")
+    if weather_mode != "off" and park.slug not in PILOT_STATIONS:
+        raise ValueError("Weather training is available for Disneyland and EPCOT")
+    if weather_mode != "off" and (objective["rollout_weight"] or 1 not in objective["horizons"]):
+        raise ValueError("Weather training needs the five-minute direct horizon and zero rollout weight")
     train_dates, validation_dates, test_dates = split_dates(
         dates, settings.TRAIN_SPLIT, settings.VAL_SPLIT, settings.TEST_SPLIT,
-        seed=settings.SEED,
+        seed=settings.SEED, method=split_method,
     )
     training = [dataset["days"][day] for day in train_dates]
     eligible = set(dataset["eligible_ride_ids"]) if "eligible_ride_ids" in dataset else None
@@ -314,7 +349,17 @@ def train(settings=config):
     rides = [ride_by_id[key] for key in sorted(ride_by_id)]
     if not rides:
         raise ValueError("Dataset contains no eligible attractions after exclusions")
-    train_days = Days(training, rides, park.tz)
+    use_weather = weather_mode != "off"
+    use_forecast = weather_mode == "observed-and-forecast"
+    training_weather = [load_weather(settings, day) for day in train_dates] if use_weather else None
+    if use_weather:
+        observed_count = sum(bool(weather.observations) for weather in training_weather)
+        forecast_count = sum(bool(weather.runs) for weather in training_weather)
+        if not observed_count or (use_forecast and not forecast_count):
+            raise ValueError(f"Run python -m ml.weather_data --park {park.slug} to backfill the training dates first.")
+        print(f"Training weather coverage: {observed_count}/{len(train_dates)} days with station observations"
+              f" and {forecast_count}/{len(train_dates)} days with archived forecasts.", flush=True)
+    train_days = Days(training, rides, park.tz, weather_days=training_weather, forecast_weather=use_forecast)
     if not train_days:
         raise ValueError("Dataset needs an operating day with at least two snapshots")
     train_loader = DataLoader(train_days, batch_size=settings.BATCH_SIZE, shuffle=True,
@@ -322,7 +367,9 @@ def train(settings=config):
     validation_loader = None
     if validation_dates:
         validation_loader = DataLoader(
-            Days([dataset["days"][day] for day in validation_dates], rides, park.tz),
+            Days([dataset["days"][day] for day in validation_dates], rides, park.tz,
+                 weather_days=[load_weather(settings, day) for day in validation_dates] if use_weather else None,
+                 forecast_weather=use_forecast),
             batch_size=settings.BATCH_SIZE, shuffle=False,
             pin_memory=device.type == "cuda", collate_fn=collate_days,
         )
@@ -336,13 +383,16 @@ def train(settings=config):
         "predict_closed": True,
         "breakdown_hazards": fit_breakdown_hazards(training, rides),
     }
-    if model_config["architecture"] == "ride_horizon_v3" and not objective["horizon_weight"]:
-        raise ValueError("ride_horizon_v3 requires HORIZON_WEIGHT > 0; use ride_transition_v2 for one-step training")
+    if use_weather:
+        model_config.update(architecture=WEATHER_ARCHITECTURE, weather_mode=weather_mode)
+    if model_config["architecture"] in ("ride_horizon_v3", WEATHER_ARCHITECTURE) and not objective["horizon_weight"]:
+        raise ValueError("Direct forecast architectures require HORIZON_WEIGHT > 0")
     model = build_model(**model_config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=settings.LEARNING_RATE)
     description = torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU"
     print(f"Training on {device} ({description}), {sum(p.numel() for p in model.parameters()):,} parameters", flush=True)
-    print(f"Random whole-day split (seed {settings.SEED}): {len(train_dates)} train, "
+    split_label = "Chronological" if split_method == "chronological" else f"Random (seed {settings.SEED})"
+    print(f"{split_label} whole-day split: {len(train_dates)} train, "
           f"{len(validation_dates)} validation, {len(test_dates)} test; {len(rides)} rides", flush=True)
     for label, selected in (("Train", train_dates), ("Validation", validation_dates), ("Test", test_dates)):
         if selected:
@@ -378,7 +428,7 @@ def train(settings=config):
             "rides": rides, "token_labels": TOKEN_LABELS, "history": "full_day",
             "park_id": dataset["park_id"], "timezone": park.timezone, "train_dates": train_dates,
             "validation_dates": validation_dates, "test_dates": test_dates,
-            "split": {"method": "random_days", "seed": settings.SEED, "train": settings.TRAIN_SPLIT,
+            "split": {"method": split_method, "seed": settings.SEED, "train": settings.TRAIN_SPLIT,
                       "validation": settings.VAL_SPLIT, "test": settings.TEST_SPLIT},
             "epoch": number, "training_loss": training_loss, "training_accuracy": accuracy,
             "validation_loss": validation_loss, "validation_accuracy": validation_accuracy,
@@ -415,10 +465,13 @@ def main():
     parser.add_argument("--train-split", type=float, default=config.TRAIN_SPLIT)
     parser.add_argument("--val-split", type=float, default=config.VAL_SPLIT)
     parser.add_argument("--test-split", type=float, default=config.TEST_SPLIT)
+    parser.add_argument("--split-method", choices=("random_days", "chronological"), default="random_days")
+    parser.add_argument("--weather", choices=WEATHER_MODES, default="off")
     args = parser.parse_args()
     try:
         settings = settings_for(args.park, DEVICE=args.device, EPOCHS=args.epochs, SEED=args.seed, RUN_NAME=args.run_name,
-                                TRAIN_SPLIT=args.train_split, VAL_SPLIT=args.val_split, TEST_SPLIT=args.test_split)
+                                TRAIN_SPLIT=args.train_split, VAL_SPLIT=args.val_split, TEST_SPLIT=args.test_split,
+                                WEATHER_MODE=args.weather, SPLIT_METHOD=args.split_method)
         if args.checkpoint:
             settings.CHECKPOINT = args.checkpoint.resolve()
         if args.dataset:

@@ -49,7 +49,7 @@ def verify_model(path, park, *, samples=config.SAMPLES):
         result = predict(settings, print_output=False, day_override=day, start_timestamp=cutoff)
         if len(result["snapshots"]) != 1 or len(result["snapshots"][0]["rides"]) != len(rides):
             raise ValueError("Sample forecast returned unexpected dimensions.")
-        return {
+        manifest = {
             "park_id": park.id, "name": checkpoint.get("run_name") or "Park wait model",
             "epoch": checkpoint.get("epoch"),
             "architecture": checkpoint["model_config"].get("architecture", "park_gru_v1"),
@@ -59,6 +59,9 @@ def verify_model(path, park, *, samples=config.SAMPLES):
             "validation_dates": checkpoint.get("val_dates", checkpoint.get("validation_dates", [])),
             "test_dates": checkpoint.get("test_dates", []),
         }
+        if "weather_mode" in checkpoint["model_config"]:
+            manifest["weather_mode"] = checkpoint["model_config"]["weather_mode"]
+        return manifest
     raise ValueError("No complete local day matches this checkpoint's ride catalog for a sample forecast.")
 
 

@@ -29,7 +29,9 @@ def main():
     from ml.attractions import modeling_day, validate_checkpoint_rides
     from ml.data import TOKEN_LABELS, align_day, load_dataset, time_features, validate_day
     from ml.model import build_model, select_device
-    from ml.run import summarize
+    from ml.parks import get_park, settings_for
+    from ml.run import summarize, weather_forecast_features
+    from ml.weather import load_weather
 
     settings = json.loads(sys.stdin.readline())
     # Small per-tick tensors are much slower with a large CPU thread pool.
@@ -46,6 +48,10 @@ def main():
     model = build_model(**checkpoint["model_config"]).to(device)
     model.load_state_dict(checkpoint["model_state"])
     model.eval()
+    mode = getattr(model, "weather_mode", "off")
+    park = get_park(checkpoint["park_id"]) if mode != "off" else None
+    weather = (load_weather(settings_for(park, migrate=False, DATASET=Path(settings["dataset"])), settings["day"])
+               if park is not None else None)
     closing = int(day.get("closing_at", day["timestamps"][-1]+300))
     split = next((name for name in ("train", "validation", "test")
                   if settings["day"] in checkpoint.get(name+"_dates", [])), "outside_recorded_splits")
@@ -68,11 +74,17 @@ def main():
                 snapshots = []
                 with torch.inference_mode(), redirect_stdout(sys.stderr):
                     if future:
-                        features = torch.tensor(time_features(history["timestamps"][1:]+future),
-                                                dtype=torch.float32, device=device)
+                        history_ticks = history["timestamps"]
+                        options = {}
+                        if weather is None:
+                            features = torch.tensor(time_features(history_ticks[1:] + future),
+                                                    dtype=torch.float32, device=device)
+                        else:
+                            features, options["encoder_features"] = weather_forecast_features(
+                                history_ticks, future, park.tz, weather, mode, device)
                         paths = model.forecast(tokens.to(device), features, steps=len(future),
                                                samples=settings["samples"], temperature=1.0,
-                                               history_timestamps=history["timestamps"])
+                                               history_timestamps=history_ticks, **options)
                         snapshots = summarize(paths, checkpoint["rides"], future)
                     observed = summarize(tokens[-1:].unsqueeze(0), checkpoint["rides"], [origin])[0]
                 cached = dict(as_of=datetime.fromtimestamp(origin, timezone.utc).isoformat(),

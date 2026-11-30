@@ -17,6 +17,7 @@ from uuid import uuid4
 from ml import config
 from ml.parks import PARKS, get_park, settings_for
 from ml.model_library import ModelLibrary, best_model_id, model_name, split_preview
+from ml.weather import PILOT_STATIONS, WEATHER_MODES
 
 
 class ParkLab:
@@ -56,9 +57,9 @@ class ParkLab:
                 result["live_all"] = {key: bulk[key] for key in ("id", "state", "current", "total", "error")}
             return result
 
-    def catalog(self, slug, percentages=None):
+    def catalog(self, slug, percentages=None, *, method="random_days"):
         with self.lock:
-            return self.library.catalog(self.app(slug), percentages)
+            return self.library.catalog(self.app(slug), percentages, method=method)
 
     def ios_models(self):
         from ml.forecast_store import published_models
@@ -178,7 +179,7 @@ class ParkLab:
         if action == "live-all":
             return self.refresh_all_live()
         park = get_park(payload.get("park", config.PARK))
-        if action not in ("refresh", "rebuild", "live", "train", "test", "load", "save", "cancel", "delete", "restore", "publish"):
+        if action not in ("refresh", "rebuild", "live", "train", "test", "load", "save", "cancel", "delete", "restore", "publish", "weather"):
             raise ValueError("Choose a supported data or model action")
         app = self.app(park.slug)
         if action == "cancel":
@@ -238,22 +239,26 @@ class ParkLab:
                 self.checkpoint_action(app, action, payload.get("model", "best"))
                 return {"state": "complete", "model_id": payload.get("model", "best"),
                         "message": "This model now powers this park's forecasts." if action == "load" else "Saved a model copy."}
-            module = "ml.train" if action == "train" else "ml.test" if action == "test" else "ml.data"
+            module = {"train": "ml.train", "test": "ml.test", "weather": "ml.weather_data"}.get(action, "ml.data")
             command = [sys.executable, "-u", "-m", module, "--park", park.slug]
             identifier, checkpoint_path, name = None, None, action
+            weather_mode = payload.get("weather", "off")
             if action == "train":
                 epochs = payload.get("epochs", config.EPOCHS)
                 if type(epochs) is not int or not 1 <= epochs <= 10000:
                     raise ValueError("Epochs must be an integer between 1 and 10000")
                 name = model_name(payload.get("name", f"{park.name} model"))
-                preview = split_preview(app, payload.get("split"))
+                if weather_mode not in WEATHER_MODES or (weather_mode != "off" and park.slug not in PILOT_STATIONS):
+                    raise ValueError("Weather inputs are available for Disneyland and EPCOT")
+                preview = split_preview(app, payload.get("split"), method=payload.get("split_method", "random_days"))
                 if not preview["ready"]:
                     raise ValueError(preview["error"])
                 if type(payload.get("use_after_train", True)) is not bool:
                     raise ValueError("Choose whether to use this model after training")
                 identifier, checkpoint_path = self.library.create(app)
                 command += ["--device", self.device, "--epochs", str(epochs), "--seed", str(app.settings.SEED), "--checkpoint", str(checkpoint_path),
-                            "--dataset", str(app.settings.DATASET), "--run-name", name]
+                            "--dataset", str(app.settings.DATASET), "--run-name", name,
+                            "--split-method", preview["method"], "--weather", weather_mode]
                 for flag, value in zip(("--train-split", "--val-split", "--test-split"), preview["percentages"]):
                     command += [flag, str(value / 100)]
             elif action == "test":
@@ -266,6 +271,13 @@ class ParkLab:
                 command += ["--device", self.device, "--checkpoint", str(checkpoint_path),
                             "--dataset", str(app.settings.DATASET), "--output", str(checkpoint_path.with_suffix(".test.json")),
                             "--log-progress"]
+            elif action == "weather":
+                if park.slug not in PILOT_STATIONS:
+                    raise ValueError("Weather downloads are available for Disneyland and EPCOT")
+                name = f"{park.name} weather"
+                command += ["--dataset", str(app.settings.DATASET)]
+                if weather_mode == "observed":
+                    command += ["--observed-only"]
             elif action == "rebuild":
                 command += ["--refresh"]
             elif action == "live":
@@ -313,6 +325,8 @@ class ParkLab:
                             progress = re.search(r"Live refresh progress: (\d+)/(\d+)", line)
                             if progress:
                                 task.update(current=int(progress[1]), total=int(progress[2]))
+                        if task["action"] == "weather" and (progress := re.match(r"Weather (\d+)/(\d+)", line)):
+                            task.update(current=int(progress[1]), total=int(progress[2]))
                 code = process.wait()
             with self.lock:
                 task.pop("_process", None)

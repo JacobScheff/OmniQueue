@@ -74,6 +74,12 @@ the same origin reuses its sampled forecast. Actual waits at future queue entrie
 remain hidden from both policies until execution. The runner never passes the
 archive or future boards into a policy decision.
 
+When the wait checkpoint uses weather, the comparison worker reads the same
+local per-day weather cache as the wait model. Each replay origin uses station
+reports available by that tick and the most recent eligible archived forecast
+run. Download the weather for the comparison date using the
+[wait model's weather setup](../../Wait%20Time%20Predictions/README.md#weather-pilot).
+
 Archive repairs need particular care: an interpolated tick is hidden from the
 current board until its right endpoint has arrived. Forecast history freezes at
 the preceding valid prefix until then. There is no interpolation from a future

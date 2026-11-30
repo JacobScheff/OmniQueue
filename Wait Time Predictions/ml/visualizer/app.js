@@ -88,7 +88,8 @@ function syncModelButtons() {
   $("delete-model").disabled = busy || !model?.can_delete;
   for (const button of document.querySelectorAll(".restore-model")) button.disabled = busy || button.dataset.available !== "true";
   $("test-model").title = model?.test_ready ? `Evaluate this model's ${model.test_days} held-out days` : model?.error || "Select a model with a saved test split";
-  for (const id of ["model-slot", "run-name", "epochs", "split-train", "split-validation", "split-test", "use-after-train"]) $(id).disabled = busy;
+  for (const id of ["model-slot", "run-name", "epochs", "split-method", "split-train", "split-validation", "split-test",
+    "weather-mode", "download-weather", "use-after-train"]) $(id).disabled = busy;
 }
 
 function renderSplitPreview(preview) {
@@ -108,7 +109,8 @@ function renderSplitPreview(preview) {
     $("split-preview").textContent = preview.groups.map(group =>
       `${group.count} ${group.name}${group.first_date ? ` (spans ${shortDate(group.first_date)} – ${shortDate(group.last_date)})` : ""}`
     ).join(" · ");
-    $("split-seed").textContent = `View exact date assignments · random seed ${preview.seed}`;
+    $("split-seed").textContent = preview.method === "chronological" ? "View exact date assignments"
+      : `View exact date assignments · random seed ${preview.seed}`;
     $("split-date-list").replaceChildren();
     for (const group of preview.groups) {
       const label = document.createElement("strong");
@@ -126,10 +128,13 @@ async function loadModels(preferred = state.selectedModel) {
   const park = state.park;
   const generation = ++state.libraryGeneration;
   const [train, validation, test] = splitValues();
-  const catalog = await api(`/api/models?train=${train}&validation=${validation}&test=${test}`);
+  const method = $("split-method").value || "random_days";
+  const catalog = await api(`/api/models?train=${train}&validation=${validation}&test=${test}&method=${method}`);
   if (park !== state.park || generation !== state.libraryGeneration) return;
   state.models = catalog.models;
   state.catalogPark = park;
+  $("weather-controls").hidden = !catalog.weather_available;
+  if (!catalog.weather_available) $("weather-mode").value = "off";
   renderDeletedModels(catalog.deleted || []);
   $("storage-paths").replaceChildren();
   for (const [label, path] of Object.entries(catalog.storage || {})) {
@@ -216,6 +221,30 @@ function renderTestReport(report) {
     return `<tr><td>${Number(minutes) < 60 ? `${minutes} min` : `${Number(minutes) / 60} h`}</td><td>${result.accuracy === null ? "N/A" : `${(result.accuracy * 100).toFixed(1)}%`}</td><td>${number(errors.absolute_minutes?.mean)}</td><td>${number(errors.mse_minutes_squared)}</td><td>${number(errors.rmse_minutes)}</td><td>${errors.count.toLocaleString()} / ${errors.actual_numeric_wait_count.toLocaleString()}</td></tr>`;
   }).join("");
   container.innerHTML = `<h3>Held-out test results</h3><p class="hint">${report.dates.length} saved test days · ${escapeHTML(shortDate(report.dates[0]))} – ${escapeHTML(shortDate(report.dates.at(-1)))}</p><div class="test-table-wrap"><table><thead><tr><th>Lead</th><th>Accuracy</th><th>MAE (min)</th><th>MSE (min²)</th><th>RMSE (min)</th><th>Numeric pairs</th></tr></thead><tbody>${rows}</tbody></table></div><p class="hint">Accuracy measures wait/status tokens. MAE, MSE (mean squared error), and RMSE use numeric wait pairs; N/A means no eligible forecasts. Weights stay unchanged during testing.</p><details><summary>Exact saved test dates (${report.dates.length})</summary>${report.dates.map(date => escapeHTML(date)).join(", ")}</details>`;
+  if (report.weather) {
+    const weather = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = `Weather results · ${report.weather.cached_days}/${report.dates.length} test days cached`;
+    weather.append(summary);
+    const labels = {wet_or_windy: "Wet or windy", missing_observations: "Missing station observations",
+      missing_forecast: "Missing forecast"};
+    for (const [cohort, horizons] of Object.entries(report.weather.subsets)) {
+      const label = document.createElement("strong");
+      label.textContent = labels[cohort];
+      weather.append(label);
+      for (const [minutes, result] of Object.entries(horizons)) {
+        const line = document.createElement("div");
+        line.textContent = `${minutes} min · ${result.origins.toLocaleString()} origins · MAE ${number(result.mae)} min · DOWN recall ${number(result.down_recall)} · CLOSED recall ${number(result.closed_recall)}`;
+        weather.append(line);
+      }
+      if (Object.keys(horizons).length === 0) {
+        const line = document.createElement("div");
+        line.textContent = "No eligible forecasts";
+        weather.append(line);
+      }
+    }
+    container.append(weather);
+  }
 }
 
 function showJobConsole(expanded = true) {
@@ -236,7 +265,7 @@ function renderCoverage() {
   $("coverage-note").title = `${coverage.observations.toLocaleString()} saved five-minute snapshots. Complete days are available for training; partial days can be explored and may support forecasts.`;
   $("header-range").textContent = coverage.cached_days ? `${coverage.cached_days} cached days · ${coverage.observations.toLocaleString()} snapshots` : "Local archive · no cached data";
   $("training-coverage").textContent = coverage.cached_days
-    ? `${coverage.complete_days} complete days available across ${shortDate(coverage.first_date)} – ${shortDate(coverage.last_date)}. Training randomly assigns whole days to each split.`
+    ? `${coverage.complete_days} complete days available across ${shortDate(coverage.first_date)} – ${shortDate(coverage.last_date)}.`
     : "Refresh this park's data before training a model.";
   const strip = $("coverage-strip");
   strip.replaceChildren();
@@ -1180,12 +1209,14 @@ async function pollTask() {
     $("task-progress").hidden = !busy && !task.total;
     $("job-dot").hidden = !busy;
     $("task-state").textContent = task.state[0].toUpperCase() + task.state.slice(1);
-    $("job-name").textContent = task.name ? `${task.action === "train" ? "Training" : task.action === "test" ? "Testing" : "Refreshing"}: ${task.name}` : "Training & evaluation log";
+    $("job-name").textContent = task.action === "weather" ? `Downloading ${task.name}`
+      : task.name ? `${task.action === "train" ? "Training" : task.action === "test" ? "Testing" : "Refreshing"}: ${task.name}` : "Training & evaluation log";
     $("task-status").textContent = task.error || (task.state === "cancelled" ? "Training stopped. The unfinished model was discarded. The previously selected model is unchanged." : task.state === "cancelling" ? "Stopping the training process and removing this run's unfinished model files..." : task.state === "idle" ? "Ready when you are." : task.state === "complete" ? (task.action === "train" ? "Training finished. This named model is saved in the model library." : task.action === "test" ? "Evaluation finished. Results are saved with this model." : "Data refresh finished.") : task.state === "queued" ? "Queued behind another park's job. Your saved progress is safe." : "Working — output appears below as each step finishes.");
     if (task.total) { $("task-progress").max = task.total; $("task-progress").value = task.current; }
     else $("task-progress").removeAttribute("value");
     const elapsed = task.elapsed_seconds ? ` · ${Math.floor(task.elapsed_seconds / 60)}m ${task.elapsed_seconds % 60}s` : "";
-    $("job-progress-text").textContent = task.total ? `${task.action === "test" ? "Test days" : "Epochs"} ${task.current}/${task.total}${elapsed}` : task.state === "idle" ? "Start training or evaluate a saved model." : `${task.state}${elapsed}`;
+    const progressLabel = task.action === "weather" ? "Weather days" : task.action === "test" ? "Test days" : "Epochs";
+    $("job-progress-text").textContent = task.total ? `${progressLabel} ${task.current}/${task.total}${elapsed}` : task.state === "idle" ? "Start training or evaluate a saved model." : `${task.state}${elapsed}`;
     const logText = task.log.length ? task.log.join("\n") : busy ? "Starting job..." : "Your training progress and test metrics will appear here.";
     const logPosition = $("task-log").scrollTop;
     if ($("task-log").textContent !== logText) $("task-log").textContent = logText;
@@ -1231,7 +1262,8 @@ async function manage(action, deletedId = null) {
   try {
     const payload = {park, action, deleted_id: deletedId, epochs: Number($("epochs").value), model: state.selectedModel,
       name: action === "save" ? $("copy-name").value.trim() : $("run-name").value.trim(),
-      split: splitValues(), use_after_train: $("use-after-train").checked};
+      split: splitValues(), split_method: $("split-method").value || "random_days",
+      weather: $("weather-mode").value || "off", use_after_train: $("use-after-train").checked};
     const result = await api("/api/action", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
     if (park !== state.park) return;
     if (result.model_id) state.selectedModel = result.model_id;
@@ -1246,7 +1278,8 @@ async function manage(action, deletedId = null) {
       message(result.message || "Saved model updated.");
     } else {
       state.jobBusy = true;
-      $("job-name").textContent = `${action === "train" ? "Training" : action === "test" ? "Testing" : "Refreshing"}: ${payload.name}`;
+      $("job-name").textContent = action === "weather" ? "Downloading weather"
+        : `${action === "train" ? "Training" : action === "test" ? "Testing" : "Refreshing"}: ${payload.name}`;
       showJobConsole(true);
     }
     await pollTask();
@@ -1270,7 +1303,7 @@ async function selectPark(park) {
   await pollTask();
 }
 $("park").addEventListener("change", () => selectPark($("park").value));
-for (const [id, action] of [["refresh-data", "refresh"], ["rebuild-data", "rebuild"], ["live-data", "live"], ["train-model", "train"], ["test-model", "test"], ["load-model", "load"], ["publish-model", "publish"], ["save-model", "save"], ["delete-model", "delete"]]) {
+for (const [id, action] of [["refresh-data", "refresh"], ["rebuild-data", "rebuild"], ["live-data", "live"], ["download-weather", "weather"], ["train-model", "train"], ["test-model", "test"], ["load-model", "load"], ["publish-model", "publish"], ["save-model", "save"], ["delete-model", "delete"]]) {
   $(id).addEventListener("click", () => manage(action));
 }
 $("live-all-data").addEventListener("click", refreshAllLive);
@@ -1284,7 +1317,7 @@ $("model-slot").addEventListener("change", () => {
 });
 for (const id of ["run-name", "copy-name"]) $(id).addEventListener("input", syncModelButtons);
 let splitTimer = null;
-for (const id of ["split-train", "split-validation", "split-test"]) $(id).addEventListener("input", () => {
+for (const id of ["split-train", "split-validation", "split-test", "split-method"]) $(id).addEventListener("input", () => {
   clearTimeout(splitTimer);
   renderSplitPreview({ready: false, error: "Updating day split..."});
   splitTimer = setTimeout(() => loadModels().catch(error => renderSplitPreview({ready: false, error: error.message})), 300);

@@ -46,3 +46,12 @@
 .ios-run .secondary{flex:none;white-space:nowrap}
 .ios-publish:not(:disabled){color:var(--green);border-color:#b4cbb7}
 @media(max-width:760px){.ios-header .secondary{margin-top:10px}.ios-table th,.ios-table td{padding:11px 12px}}
+#weather-controls {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+#weather-controls button {
+  min-height: 40px;
+}
+#weather-controls .hint {
+  margin: 5px 0 0;
+}

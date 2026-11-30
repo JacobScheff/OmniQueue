@@ -269,7 +269,7 @@ class ForecastService:
         if not is_live:
             issued = self.store.issued(park.slug, key)
             if issued is not None and (cutoff == issued["start"] or (cutoff is None and key != today)):
-                return issued
+                return {field: value for field, value in issued.items() if field != "weather_snapshot"}
         cutoff = default if cutoff is None else cutoff
         if cutoff is None:
             raise ForecastUnavailable("There is no forecast start available for this operating day.")
@@ -278,7 +278,14 @@ class ForecastService:
         if not model or cutoff not in starts:
             raise ForecastUnavailable("This start time needs enough recorded waits and a published park model.")
         revision = digest(encode(day))
-        cache_key = (park.slug, key, cutoff, model["version"], revision)
+        weather = None
+        weather_mode = model.get("weather_mode", "off")
+        if weather_mode != "off":
+            from ml.weather_data import prediction_provider
+
+            weather = prediction_provider().prediction(park, day["timestamps"][0], cutoff - TICK_SECONDS,
+                                                       weather_mode, live=key == today)
+        cache_key = (park.slug, key, cutoff, model["version"], revision, weather.revision if weather else None)
         if not self.inference.acquire(blocking=False):
             raise ForecastBusy("Another forecast is running. Try again shortly.")
         try:
@@ -292,7 +299,9 @@ class ForecastService:
                                         DEVICE=os.environ.get("OMNIQUEUE_FORECAST_DEVICE", "cpu"),
                                         SAMPLES=model["samples"], SEED=model["seed"], TEMPERATURE=model["temperature"],
                                         CHECKPOINT=self.checkpoint(park, model))
-                result = predict(settings, print_output=False, day_override=day, start_timestamp=cutoff)
+                weather_options = {"weather": weather} if weather is not None else {}
+                result = predict(settings, print_output=False, day_override=day, start_timestamp=cutoff,
+                                 **weather_options)
                 snapshots = []
                 for frame in result["snapshots"]:
                     rides = []
@@ -308,6 +317,9 @@ class ForecastService:
                 result = {"snapshots": snapshots, "start": cutoff, "as_of": result["as_of"],
                           "model_name": model["name"], "model_version": model["version"], "split": split,
                           "date": key.isoformat()}
+                if weather is not None:
+                    result["weather_revision"] = weather.revision
+                    result["weather_snapshot"] = weather.payload
                 self.forecasts[cache_key] = gzip.compress(encode(result), compresslevel=3)
                 if len(self.forecasts) > 16:
                     self.forecasts.popitem(last=False)
@@ -316,13 +328,17 @@ class ForecastService:
             self.inference.release()
 
     def finish_forecast(self, park, key, result, live):
+        weather_snapshot = result.get("weather_snapshot")
+        if "weather_snapshot" in result:
+            result = {field: value for field, value in result.items() if field != "weather_snapshot"}
         if not live:
             return {**result, "kind": "replay"}
         issued = {**result, "kind": "live", "issued_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         if self.issued_days.get(park) != key:
             try:
-                self.store.save_issued(park, key, issued)
+                saved = {**issued, "weather_snapshot": weather_snapshot} if weather_snapshot else issued
+                self.store.save_issued(park, key, saved)
+                self.issued_days[park] = key
             except GoogleAPIError:
                 logging.exception("Could not save the issued forecast for %s on %s", park, key)
-            self.issued_days[park] = key
         return issued

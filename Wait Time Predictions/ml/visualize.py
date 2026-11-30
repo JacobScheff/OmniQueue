@@ -32,6 +32,7 @@ from ml.data import (
     TICK_SECONDS, TOKEN_LABELS, UNKNOWN, WAIT_STEP, interpolate_day, load_dataset,
 )
 from ml.run import park_timestamp, predict
+from ml.weather import weather_path
 
 ASSETS = Path(__file__).with_name("visualizer")
 PARK_ID = "7340550b-c14d-4def-80bb-acdb51d49a66"
@@ -129,6 +130,7 @@ class Visualizer:
             dates = sorted(checkpoint.get("train_dates", []))
             result = {"ready": not excluded, "state": "needs_training" if excluded else "ready",
                       "run_name": checkpoint.get("run_name"),
+                      "weather_mode": checkpoint["model_config"].get("weather_mode", "off"),
                       "training_days": len(dates), "first_training_date": dates[0] if dates else None,
                       "last_training_date": dates[-1] if dates else None,
                       "excluded_attractions": excluded, "message": ""}
@@ -229,11 +231,16 @@ class Visualizer:
             raise ValueError(checkpoint["message"])
         # Compute the whole remaining timeline once so scrubbing does not rerun inference.
         steps = max(1, (expected[-1] - cutoff) // TICK_SECONDS + 1)
+        weather_key = None
+        if checkpoint.get("weather_mode", "off") != "off":
+            path = weather_path(self.settings, key)
+            weather_key = (path.stat().st_mtime_ns if path.exists() else None,
+                           int(datetime.now(timezone.utc).timestamp()) // 900)
         with self.lock:
             if self.settings.CHECKPOINT != checkpoint_path or not checkpoint_path.is_file():
                 raise ValueError("The selected model changed. Select a saved model and generate the forecast again.")
             cache_key = (key, cutoff, self.settings.DATASET.stat().st_mtime_ns,
-                         str(checkpoint_path.resolve()), checkpoint_path.stat().st_mtime_ns)
+                         str(checkpoint_path.resolve()), checkpoint_path.stat().st_mtime_ns, weather_key)
             for job_id, (saved_key, future) in self.jobs.items():
                 if saved_key == cache_key:
                     return {"job": job_id}
@@ -333,7 +340,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, self.server.lab.status(query.get("park", [self.server.default_park])[0]))
             elif parts.path == "/api/models":
                 percentages = [float(query[key][0]) for key in ("train", "validation", "test")] if all(key in query for key in ("train", "validation", "test")) else None
-                self.reply(200, self.server.lab.catalog(query.get("park", [self.server.default_park])[0], percentages))
+                self.reply(200, self.server.lab.catalog(query.get("park", [self.server.default_park])[0], percentages,
+                                                       method=query.get("method", ["random_days"])[0]))
             elif parts.path == "/api/ios-models":
                 self.reply(200, self.server.lab.ios_models())
             elif parts.path == "/api/test-report":

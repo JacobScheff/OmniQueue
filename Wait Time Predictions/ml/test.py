@@ -26,6 +26,7 @@ from ml.availability import (
 )
 from ml.forecast_store import ForecastStore
 from ml.parks import PARKS, get_park, settings_for
+from ml.weather import PILOT_STATIONS, DayWeather, future_features, load_weather, observed_features
 
 HORIZON_MINUTES = (5, 15, 30, 60, 120, 240, 360, 480, 600)
 
@@ -229,7 +230,7 @@ def forecast_day(model, day, rides, device, batch_size, *, transition_totals=Non
     return results
 
 
-def _prepare_test_day(day, rides):
+def _prepare_test_day(day, rides, weather=None):
     """Prepare independent origin metadata without reading future ride targets."""
     from zoneinfo import ZoneInfo
     from ml.data import PARK_TIMEZONE
@@ -255,13 +256,15 @@ def _prepare_test_day(day, rides):
                                         for tick, (_, right) in interpolated.items()):
             origins.append(index)
             outage_ages.append(ages)
-    return {"tokens": tokens, "timestamps": timestamps, "timezone": timezone,
-            "features": torch.tensor(time_features(timestamps[1:], timezone), dtype=torch.float32),
+    calendar = time_features(timestamps[1:], timezone)
+    features = observed_features(calendar, weather, timestamps[:-1]) if weather is not None else calendar
+    return {"tokens": tokens, "timestamps": timestamps, "timezone": timezone, "weather": weather,
+            "features": torch.tensor(features, dtype=torch.float32),
             "remaining": remaining, "observed": observed, "origins": origins, "ages": outage_ages}
 
 
 @torch.inference_mode()
-def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=8):
+def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=8, weather_days=None):
     """Evaluate a bounded group of independent days together.
 
     V3 encodes all days in one causal, padded forward pass. Origin states are
@@ -281,7 +284,11 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
         return results
     from torch.nn.utils.rnn import pad_sequence
     model.eval()
-    prepared = [_prepare_test_day(day, rides) for day in days]
+    weather_mode = getattr(model, "weather_mode", "off")
+    if weather_mode != "off" and weather_days is None:
+        weather_days = [DayWeather()] * len(days)
+    prepared = [_prepare_test_day(day, rides, weather_days[row] if weather_days is not None else None)
+                for row, day in enumerate(days)]
     results = [([], empty_transitions()) for _ in days]
     # Round-robin origins keep multiple days represented in each GPU query,
     # rather than draining one day's forecast origins before the next day.
@@ -310,11 +317,16 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
         batch_steps = min(steps, int(lengths[start:end].max()))
         # Calendar features are known at the origin, including leads after a
         # day's final observation. Such leads are generated but never scored.
-        calendar = torch.tensor([
-            time_features([prepared[row]["timestamps"][origin] + step * TICK_SECONDS
-                           for step in range(1, batch_steps + 1)], prepared[row]["timezone"])
-            for row, origin in zip(selected_rows, selected_origins)
-        ], dtype=torch.float32, device=device)
+        query_rows = []
+        for row, origin in zip(selected_rows, selected_origins):
+            day = prepared[row]
+            origin_tick = day["timestamps"][origin]
+            ticks = [origin_tick + step * TICK_SECONDS for step in range(1, batch_steps + 1)]
+            calendar = time_features(ticks, day["timezone"])
+            if weather_mode == "observed-and-forecast":
+                calendar = future_features(calendar, day["weather"], origin_tick, ticks)
+            query_rows.append(calendar)
+        query_features = torch.tensor(query_rows, dtype=torch.float32, device=device)
         tokens = origin_tokens[start:end]
         previous = tokens.cpu()
         locked = previous == REFURBISHMENT
@@ -325,8 +337,8 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
             lead_end = min(lead_start + horizon_batch_size, batch_steps)
             leads = torch.arange(lead_start + 1, lead_end + 1, device=device)
             logits = model.horizon_logits(origin_states[:, start:end], tokens,
-                                           calendar[:, lead_start:lead_end], leads)
-            if lead_start == 0:
+                                           query_features[:, lead_start:lead_end], leads)
+            if lead_start == 0 and weather_mode == "off":
                 logits[:, 0] = first_logits[start:end]
             probabilities = model.direct_probabilities(logits, outage_ages[start:end], leads).cpu()
             prediction = decode_availability_sequence(probabilities, previous)
@@ -449,7 +461,43 @@ def print_test_results(result):
           "(0-300 min); numeric pairs shows coverage of actual numeric waits. "
           "Forecasts stop at session breaks and the end of each day.", flush=True)
     print_transitions(result["transitions"])
+    if weather := result.get("weather"):
+        print(f"Weather inputs: {weather['mode']}. Cached weather on {weather['cached_days']}/{len(dates)} test days.",
+              flush=True)
+        for name, horizons in weather["subsets"].items():
+            print(name.replace("_", " ").capitalize(), flush=True)
+            for minutes, row in horizons.items():
+                metrics = [f"{label} {value:.2f}" if value is not None else f"{label} N/A"
+                           for label, value in (("MAE", row["mae"]), ("DOWN recall", row["down_recall"]),
+                                                ("CLOSED recall", row["closed_recall"]))]
+                print(f"{horizon_label(minutes):>10}: {row['origins']:,} origins | {' | '.join(metrics)}", flush=True)
     print(f"Test completed in {result['elapsed_seconds']:.1f}s", flush=True)
+
+
+def accumulate_weather_subsets(subsets, forecasts, ticks, weather):
+    observed = torch.tensor(weather.observed(ticks))
+    for minutes, origins, predictions, targets in forecasts:
+        target_ticks = origins + minutes // (TICK_SECONDS // 60)
+        verifying = observed[target_ticks]
+        wet_or_windy = ((verifying[:, 4].bool() & (verifying[:, 1] >= .01))
+                        | (verifying[:, 5].bool() & (verifying[:, 2] >= 10 / 15)))
+        missing_observations = ~observed[origins, 3:].bool().any(-1)
+        missing_forecast = torch.tensor([not any(weather.future(ticks[origin], [ticks[target]])[0][3:])
+                                         for origin, target in zip(origins.tolist(), target_ticks.tolist())])
+        for name, selected in (("wet_or_windy", wet_or_windy),
+                               ("missing_observations", missing_observations),
+                               ("missing_forecast", missing_forecast)):
+            if not selected.any():
+                continue
+            row = subsets[name].setdefault(minutes, [0] * 7)
+            actual, predicted = targets[selected], predictions[selected]
+            errors = numeric_wait_errors(predicted, actual)
+            down, closed = actual == DOWN, actual == CLOSED
+            counts = (int(selected.sum()), int(errors.abs().sum()), len(errors),
+                      int(down.sum()), int((down & (predicted == DOWN)).sum()),
+                      int(closed.sum()), int((closed & (predicted == CLOSED)).sum()))
+            for index, value in enumerate(counts):
+                row[index] += value
 
 
 def evaluate(settings=config, *, checkpoint_source=None, progress=None, show_results=True):
@@ -490,6 +538,11 @@ def evaluate(settings=config, *, checkpoint_source=None, progress=None, show_res
         raise ValueError("Every saved test day needs at least two snapshots")
     model = build_model(**checkpoint["model_config"]).to(device)
     model.load_state_dict(checkpoint["model_state"])
+    weather_mode = getattr(model, "weather_mode", "off")
+    pilot = any(PARKS[slug].id == checkpoint["park_id"] for slug in PILOT_STATIONS)
+    weather_by_date = {day: load_weather(settings, day) for day in dates} if pilot or weather_mode != "off" else {}
+    weather_subsets = {"wet_or_windy": {}, "missing_observations": {}, "missing_forecast": {}}
+    cached_weather = sum(row.payload is not None for row in weather_by_date.values())
     strategy = "Direct multi-horizon" if hasattr(model, "horizon_logits") else "Autoregressive greedy"
     parallel = None
     if hasattr(model, "forecast_probabilities"):
@@ -503,10 +556,14 @@ def evaluate(settings=config, *, checkpoint_source=None, progress=None, show_res
         progress(0, len(dates))
     for start in range(0, len(dates), day_batch_size):
         selected_dates = dates[start:start + day_batch_size]
-        batches = forecast_days(model, [modeling_day(dataset["days"][key]) for key in selected_dates],
-                                checkpoint["rides"], device, settings.BATCH_SIZE,
-                                horizon_batch_size=horizon_batch_size)
-        for forecasts, events in batches:
+        days = [modeling_day(dataset["days"][key]) for key in selected_dates]
+        weather_options = ({"weather_days": [weather_by_date[key] for key in selected_dates]}
+                           if weather_mode != "off" else {})
+        batches = forecast_days(model, days, checkpoint["rides"], device, settings.BATCH_SIZE,
+                                horizon_batch_size=horizon_batch_size, **weather_options)
+        for key, day, (forecasts, events) in zip(selected_dates, days, batches):
+            if cached_weather or weather_mode != "off":
+                accumulate_weather_subsets(weather_subsets, forecasts, day["timestamps"], weather_by_date[key])
             for name, values in events.items():
                 for field, value in values.items():
                     if field == "errors":
@@ -536,6 +593,19 @@ def evaluate(settings=config, *, checkpoint_source=None, progress=None, show_res
               "horizons": results, "transitions": summarize_transitions(transitions),
               "forecast_strategy": strategy, "parallel_evaluation": parallel,
               "elapsed_seconds": time.perf_counter() - started}
+    if cached_weather or weather_mode != "off":
+        result["weather"] = {
+            "mode": weather_mode, "cached_days": cached_weather,
+            "revisions": {day: row.revision for day, row in weather_by_date.items()},
+            "subsets": {
+                name: {minutes: {"origins": origins, "mae": error / pairs if pairs else None,
+                                 "down_recall": hits_down / down if down else None,
+                                 "closed_recall": hits_closed / closed if closed else None}
+                       for minutes, (origins, error, pairs, down, hits_down, closed, hits_closed)
+                       in sorted(horizons.items())}
+                for name, horizons in weather_subsets.items()
+            },
+        }
     if show_results:
         print_test_results(result)
     return result

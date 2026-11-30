@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from ml.data import CLOSED, DOWN, OVERFLOW, REFURBISHMENT, UNKNOWN, VOCAB_SIZE
 from ml.availability import advance_ages, history_ages
+from ml.weather import WEATHER_ARCHITECTURE, WEATHER_MODES, encoder_width, horizon_width
 
 
 def select_device(name="auto"):
@@ -186,7 +187,7 @@ class TransitionWaitPredictor(WaitPredictor):
 
     def __init__(self, num_rides, embedding_size=16, hidden_size=128, *,
                  architecture="ride_transition_v2", attention_blocks=2, attention_heads=4,
-                 dropout=0.1, predict_closed=False, breakdown_hazards=None):
+                 dropout=0.1, predict_closed=False, breakdown_hazards=None, encoder_size=6):
         if architecture != "ride_transition_v2":
             raise ValueError(f"Unsupported transition architecture: {architecture}")
         super().__init__(num_rides, embedding_size, hidden_size,
@@ -195,7 +196,7 @@ class TransitionWaitPredictor(WaitPredictor):
                          predict_closed=predict_closed, breakdown_hazards=breakdown_hazards)
         self.architecture = architecture
         self.hidden_size = hidden_size
-        self.input = nn.Linear(2 * embedding_size + 6 + 5, hidden_size)
+        self.input = nn.Linear(2 * embedding_size + encoder_size + 5, hidden_size)
         self.park_context = nn.Sequential(nn.Linear(2 * hidden_size, hidden_size), nn.GELU(),
                                           nn.LayerNorm(hidden_size))
         self.delta_output = nn.Linear(hidden_size, 25)  # -60 through +60 minutes
@@ -264,13 +265,18 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
     """
 
     def __init__(self, num_rides, embedding_size=16, hidden_size=128, *,
-                 architecture="ride_horizon_v3", **settings):
-        if architecture != "ride_horizon_v3":
+                 architecture="ride_horizon_v3", weather_mode="off", **settings):
+        if architecture not in ("ride_horizon_v3", WEATHER_ARCHITECTURE):
             raise ValueError(f"Unsupported horizon architecture: {architecture}")
-        super().__init__(num_rides, embedding_size, hidden_size, **settings)
+        if weather_mode not in WEATHER_MODES or (weather_mode != "off") != (architecture == WEATHER_ARCHITECTURE):
+            raise ValueError("Weather mode does not match the checkpoint architecture")
+        self.weather_mode = weather_mode
+        self.encoder_size = encoder_width(weather_mode)
+        self.horizon_size = horizon_width(weather_mode)
+        super().__init__(num_rides, embedding_size, hidden_size, encoder_size=self.encoder_size, **settings)
         self.architecture = architecture
         self.horizon_query = nn.Sequential(
-            nn.Linear(hidden_size + 2 * embedding_size + 6 + 3, 2 * hidden_size), nn.GELU(),
+            nn.Linear(hidden_size + 2 * embedding_size + self.horizon_size + 3, 2 * hidden_size), nn.GELU(),
             nn.Linear(2 * hidden_size, hidden_size), nn.LayerNorm(hidden_size),
         )
 
@@ -337,20 +343,26 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
 
     @torch.inference_mode()
     def forecast_probabilities(self, history, time_features, steps=24, temperature=1.0,
-                               history_timestamps=None):
+                               history_timestamps=None, *, encoder_features=None):
         """Exact [steps, rides, vocab] marginals from the observed prefix."""
         if history.ndim != 2 or history.shape[0] < 1 or history.shape[1] != self.num_rides:
             raise ValueError("History must have shape [nonempty ticks, checkpoint rides]")
         if steps < 1 or not math.isfinite(temperature) or temperature <= 0:
             raise ValueError("Steps and temperature must be positive and finite")
-        if time_features.shape != (history.shape[0] + steps - 1, 6):
-            raise ValueError("Calendar features do not cover the history and forecast")
+        if self.weather_mode == "off":
+            if time_features.shape != (history.shape[0] + steps - 1, 6):
+                raise ValueError("Calendar features do not cover the history and forecast")
+            encoder_features = time_features[:len(history)]
+            time_features = time_features[len(history) - 1:]
+        elif (encoder_features is None or encoder_features.shape != (len(history), self.encoder_size)
+              or time_features.shape != (steps, self.horizon_size)):
+            raise ValueError("Weather and calendar features do not cover the history and forecast")
         self.eval()
-        immediate, state = self(history.unsqueeze(0), time_features[:len(history)].unsqueeze(0))
-        features = time_features[len(history) - 1:].unsqueeze(0)
-        logits = self.horizon_logits(state, history[-1:].contiguous(), features,
+        immediate, state = self(history.unsqueeze(0), encoder_features.unsqueeze(0))
+        logits = self.horizon_logits(state, history[-1:].contiguous(), time_features.unsqueeze(0),
                                      torch.arange(1, steps + 1, device=history.device))
-        logits[:, 0] = immediate[:, -1]
+        if self.weather_mode == "off":
+            logits[:, 0] = immediate[:, -1]
         probabilities = self.direct_probabilities(
             logits, history_ages(history, history_timestamps).unsqueeze(0),
             torch.arange(1, steps + 1, device=history.device), temperature)[0]
@@ -363,7 +375,7 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
 
     @torch.inference_mode()
     def forecast(self, history, time_features, steps=24, samples=100, temperature=1.0,
-                 history_timestamps=None):
+                 history_timestamps=None, *, encoder_features=None):
         """Sample correlated rank paths while preserving horizon marginals.
 
         Sharing quantiles across leads avoids independent five-minute draws.
@@ -373,7 +385,7 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
         if samples < 1:
             raise ValueError("Samples must be positive")
         probabilities = self.forecast_probabilities(history, time_features, steps, temperature,
-                                                    history_timestamps)
+                                                    history_timestamps, encoder_features=encoder_features)
         availability = torch.stack((probabilities[..., :DOWN].sum(-1),
                                     probabilities[..., DOWN], probabilities[..., CLOSED],
                                     probabilities[..., REFURBISHMENT], probabilities[..., UNKNOWN]), -1)
@@ -395,6 +407,7 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
 
 def build_model(**settings):
     """Reconstruct architecture from checkpoint metadata, including legacy ones."""
-    architectures = {"ride_transition_v2": TransitionWaitPredictor, "ride_horizon_v3": HorizonWaitPredictor}
+    architectures = {"ride_transition_v2": TransitionWaitPredictor, "ride_horizon_v3": HorizonWaitPredictor,
+                     WEATHER_ARCHITECTURE: HorizonWaitPredictor}
     model = architectures.get(settings.get("architecture"), WaitPredictor)
     return model(**settings)
