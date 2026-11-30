@@ -923,9 +923,13 @@ function drawSparkline(id) {
   const points = state.day.timestamps.map((tick, index) => {
     const frame = frameAt(tick);
     const ride = frame.rides.find(row => row.id === id);
-    return {index, source: frame.source, value: ride?.wait === "300+" ? 300 : typeof ride?.wait === "number" ? ride.wait : null};
+    const recorded = frame.source === "predicted" && !frame.pending ? state.observed.get(tick) : null;
+    const actual = recorded?.source === "observed" ? recorded.rides.find(row => row.id === id) : null;
+    const actualValue = actual?.status === "OPERATING" && Number.isFinite(actual.wait) ? actual.wait : null;
+    return {tick, index, source: frame.source, actual: actualValue,
+      value: ride?.wait === "300+" ? 300 : typeof ride?.wait === "number" ? ride.wait : null};
   });
-  const max = Math.max(30, ...points.map(point => point.value || 0));
+  const max = Math.max(30, ...points.flatMap(point => [point.value || 0, point.actual || 0]));
   const x = index => 25 + index / Math.max(1, points.length - 1) * 292;
   const y = value => 78 - value / max * 64;
   function element(name, attributes, text) {
@@ -945,6 +949,29 @@ function drawSparkline(id) {
       stroke: b.source === "predicted" ? "#7750c7" : b.source === "interpolated" ? "#a76b13" : "#147b69",
       "stroke-width": 1.8, ...(b.source === "predicted" ? {"stroke-dasharray": "3 2"} : {})});
   }
+  const hasActual = points.some(point => point.actual !== null);
+  if (hasActual) {
+    for (let index = 1; index < points.length; index++) {
+      const a = points[index - 1], b = points[index];
+      if (a.actual === null || b.actual === null || b.tick - a.tick !== 300) continue;
+      element("line", {x1: x(a.index), y1: y(a.actual), x2: x(b.index), y2: y(b.actual),
+        stroke: "#147b69", "stroke-width": 2.4, opacity: .6, "data-series": "actual"});
+    }
+    for (const point of points) {
+      if (point.actual === null) continue;
+      element("circle", {cx: x(point.index), cy: y(point.actual), r: 1.4,
+        fill: "#147b69", opacity: .6, "data-series": "actual"});
+    }
+    element("line", {x1: 143, y1: 5, x2: 158, y2: 5, stroke: "#7750c7",
+      "stroke-width": 1.8, "stroke-dasharray": "3 2"});
+    element("text", {x: 162, y: 8, fill: "#7750c7", "font-size": 8}, "Forecast");
+    element("line", {x1: 221, y1: 5, x2: 236, y2: 5, stroke: "#147b69",
+      "stroke-width": 2.4, opacity: .6});
+    element("text", {x: 240, y: 8, fill: "#147b69", "font-size": 8}, "Recorded");
+  }
+  svg.setAttribute("aria-label", hasActual
+    ? "Wait times across the selected day, with a translucent recorded curve over the forecast"
+    : "Wait times across the selected day");
   element("line", {x1: x(state.index), y1: 7, x2: x(state.index), y2: 83, stroke: "#183a33", "stroke-width": 1, opacity: .5});
   $("spark-start").textContent = clock(state.day.timestamps[0]);
   $("spark-end").textContent = clock(state.day.timestamps.at(-1));

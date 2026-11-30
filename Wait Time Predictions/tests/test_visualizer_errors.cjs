@@ -7,9 +7,11 @@ const vm = require("node:vm");
 
 function visualizer() {
   const elements = new Map();
-  const element = () => ({
+  const element = (tagName = "div") => ({
+    tagName, attributes: {},
     children: [], value: "", scrollTop: 0, style: {}, html: "",
-    listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute() {},
+    listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; },
+    setAttribute(name, value) { this.attributes[name] = value; },
     append(...children) { this.children.push(...children); },
     replaceChildren() { this.children = []; },
     insertAdjacentHTML(position, html) { this.html += html; },
@@ -19,13 +21,13 @@ function visualizer() {
       if (!elements.has(id)) elements.set(id, element());
       return elements.get(id);
     },
-    createElement: element, createElementNS: element,
+    createElement: element, createElementNS(namespace, name) { return element(name); },
     querySelectorAll() { return []; },
   }});
   const source = fs.readFileSync(path.join(__dirname, "../ml/visualizer/app.js"), "utf8");
   // Load the real UI functions without starting network requests or the map.
   vm.runInContext(source.replace(/\ninit\(\);\s*$/, "\n"), context);
-  const ui = vm.runInContext("({state, predictionError, errorBadge, renderList, renderMarkers, renderDetail})", context);
+  const ui = vm.runInContext("({state, predictionError, errorBadge, renderList, renderMarkers, renderDetail, drawSparkline})", context);
   ui.state.meta = {locations: {}};
   ui.state.day = {timestamps: [100]};
   ui.state.observed.set(100, {source: "observed", rides: []});
@@ -156,4 +158,66 @@ test("unavailable forecasts show status and probabilities without numeric wait r
     assert.match(ui.elements.get("detail-meta").textContent, /60% down · 30% closed/);
     assert.doesNotMatch(ui.elements.get("detail-meta").textContent, /min p10/);
   }
+});
+
+test("forecast charts overlay recorded waits by timestamp and ride on a shared vertical scale", () => {
+  const ui = visualizer();
+  ui.state.day = {timestamps: [100, 400, 700, 1000]};
+  ui.state.cutoff = 400;
+  ui.state.observed.set(100, {source: "observed", rides: [ride(5)]});
+  ui.state.observed.set(400, {source: "observed", rides: [ride(200, "OPERATING", "other"), ride(0)]});
+  ui.state.observed.set(700, {source: "observed", rides: [ride(100)]});
+  for (const tick of [400, 700, 1000]) {
+    ui.state.predicted.set(tick, {timestamp: tick, source: "predicted", rides: [ride(20)]});
+  }
+  ui.drawSparkline("a");
+  const svg = ui.elements.get("sparkline");
+  const overlays = svg.children.filter(node => node.attributes["data-series"] === "actual");
+  const segments = overlays.filter(node => node.tagName === "line");
+  assert.equal(segments.length, 1);
+  assert.equal(segments[0].attributes.y1, 78);
+  assert.equal(segments[0].attributes.y2, 14);
+  assert.equal(segments[0].attributes.opacity, .6);
+  assert.ok(svg.children.some(node => node.textContent === 100));
+  assert.ok(svg.children.some(node => node.textContent === "Forecast"));
+  assert.ok(svg.children.some(node => node.textContent === "Recorded"));
+  assert.match(svg.attributes["aria-label"], /translucent recorded curve/);
+  assert.equal(ui.state.predicted.get(700).rides[0].wait, 20);
+  assert.equal(ui.state.observed.get(700).rides[0].wait, 100);
+});
+
+test("recorded overlays preserve gaps for statuses, interpolation, missing ticks and overflow", () => {
+  const ui = visualizer();
+  ui.state.cutoff = 100;
+  ui.state.day = {timestamps: [100, 400, 700, 1000, 1300, 1600, 1900, 2500]};
+  const actuals = [
+    ride(0), ride(null, "DOWN"), ride(null, "UNKNOWN"), ride(25),
+    null, ride("300+"), ride(5), ride(10),
+  ];
+  for (const [index, tick] of ui.state.day.timestamps.entries()) {
+    ui.state.predicted.set(tick, {timestamp: tick, source: "predicted", rides: [ride(20)]});
+    if (actuals[index]) {
+      ui.state.observed.set(tick, {source: tick === 1000 ? "interpolated" : "observed", rides: [actuals[index]]});
+    }
+  }
+  ui.drawSparkline("a");
+  const overlays = ui.elements.get("sparkline").children.filter(node => node.attributes["data-series"] === "actual");
+  assert.equal(overlays.filter(node => node.tagName === "circle").length, 3);
+  assert.equal(overlays.filter(node => node.tagName === "line").length, 0);
+});
+
+test("live and pending forecasts show no recorded overlay and redraws clear previous comparisons", () => {
+  const ui = visualizer();
+  ui.state.cutoff = 400;
+  ui.state.day = {timestamps: [100, 400, 700]};
+  ui.state.observed.set(100, {source: "observed", rides: [ride(5)]});
+  ui.state.observed.set(400, {source: "observed", rides: [ride(10)]});
+  ui.state.predicted.set(400, {timestamp: 400, source: "predicted", rides: [ride(20)]});
+  ui.drawSparkline("a");
+  assert.ok(ui.elements.get("sparkline").children.some(node => node.attributes["data-series"] === "actual"));
+  ui.state.predicted.clear();
+  ui.drawSparkline("a");
+  assert.ok(ui.elements.get("sparkline").children.every(node => node.attributes["data-series"] !== "actual"));
+  assert.ok(ui.elements.get("sparkline").children.every(node => node.textContent !== "Recorded"));
+  assert.doesNotMatch(ui.elements.get("sparkline").attributes["aria-label"], /overlay|translucent/);
 });
