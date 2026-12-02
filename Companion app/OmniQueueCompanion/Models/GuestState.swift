@@ -2,7 +2,7 @@ import Foundation
 
 struct GuestState: Equatable, Codable, Sendable {
     var preferenceWeights: [Double]
-    /// Last Skip/Low/Medium/High choice. Kept even while the 0–100 score is edited.
+    /// Last explicit category; also supplies the score for older saved state.
     var preferenceLevels: [PriorityLevel]
     /// Fine 0–100 scores. `nil` means this ride has never been given a number.
     var preferenceFine: [Double?]
@@ -27,7 +27,10 @@ struct GuestState: Equatable, Codable, Sendable {
     }
 
     func level(for ride: Int) -> PriorityLevel {
-        preferenceLevels[safe: ride] ?? .medium
+        if let stored = preferenceFine[safe: ride], let stored {
+            return PriorityLevel.from(weight: PriorityLevel.modelWeight(fromScore: stored))
+        }
+        return preferenceLevels[safe: ride] ?? .medium
     }
 
     func score(for ride: Int) -> Double {
@@ -39,7 +42,8 @@ struct GuestState: Equatable, Codable, Sendable {
 
     mutating func setLevel(_ level: PriorityLevel, ride: Int) {
         ensurePrefCapacity(ride)
-        guard preferenceLevels[ride] != level else { return }
+        guard preferenceLevels[ride] != level || preferenceFine[ride] != Double(level.score)
+                || preferenceWeights[ride] != level.modelWeight else { return }
         preferenceLevels[ride] = level
         preferenceFine[ride] = Double(level.score)
         preferenceWeights[ride] = level.modelWeight
@@ -75,6 +79,10 @@ struct GuestState: Equatable, Codable, Sendable {
         guard mustDos.indices.contains(ride) else { return }
         mustDos[ride] = mustDos[ride] == 0 ? 1 : 0
     }
+
+    func isMustDo(_ ride: Int) -> Bool { (mustDos[safe: ride] ?? 0) > 0 }
+
+    func timesRidden(_ ride: Int) -> Int { history[safe: ride] ?? 0 }
 
     mutating func bumpDone(ride: Int, delta: Int) {
         guard history.indices.contains(ride) else { return }

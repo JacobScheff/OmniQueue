@@ -3,6 +3,8 @@ import SwiftUI
 struct PlanView: View {
     @Environment(AppSession.self) private var session
     @State private var focusedStop: RouteStop?
+    @State private var pickingLocation = false
+    @State private var editingVisit = false
 
     var body: some View {
         List {
@@ -11,22 +13,63 @@ struct PlanView: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             }
+            Section {
+                Button { pickingLocation = true } label: {
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            Text(session.locationName).multilineTextAlignment(.trailing)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(.secondary)
+                    } label: {
+                        Label("Starting from", systemImage: "location")
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .buttonStyle(.plain)
+                Button { editingVisit = true } label: {
+                    LabeledContent {
+                        Text("\(WaitFormatting.hourLabel(session.state.arrivalHour)) – \(WaitFormatting.hourLabel(session.state.leaveHour))")
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        Label("Your visit", systemImage: "calendar.badge.clock").foregroundStyle(.primary)
+                    }
+                }
+                .buttonStyle(.plain)
+                NavigationLink {
+                    RidesView(session: session)
+                } label: {
+                    Label("Ride Preferences", systemImage: "slider.horizontal.3")
+                        .badge(session.state.mustDos.filter { $0 > 0 }.count)
+                }
+            } header: {
+                Text("Make it your day")
+            } footer: {
+                Text("Set your priorities and must-dos. Your route adjusts as you go.")
+            }
             if let route = session.recommendation?.route, session.hasLiveWaits, !route.isEmpty {
-                Section("Your Route") {
+                Section {
                     ForEach(route) { stop in
                         Button { focusedStop = stop } label: {
-                            HStack {
+                            HStack(spacing: 12) {
+                                Text("\(stop.slot + 1)")
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(stop.slot == 0 ? Color.white : Color.accentColor)
+                                    .frame(width: 32, height: 32)
+                                    .background(stop.slot == 0 ? Color.accentColor : Color.accentColor.opacity(0.12), in: Circle())
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(stop.slot == 0 ? "Next stop" : "Stop \(stop.slot + 1)")
-                                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                                     Text(stop.label).font(.body.weight(.medium))
+                                    if stop.isRide, let ride = session.catalog.ride(id: stop.actionId) {
+                                        Text(ride.hubName).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if stop.isRide, let live = session.board.wait(for: stop.actionId) {
+                                        PlannerWaitLabel(minutes: live.waitMin, open: live.open, status: live.status)
+                                            .font(.caption)
+                                    }
                                 }
                                 Spacer()
                                 if session.forcedPick?.slot == stop.slot {
                                     Image(systemName: "pin.fill").foregroundStyle(Color.accentColor)
-                                }
-                                if stop.isRide, let live = session.board.wait(for: stop.actionId) {
-                                    PlannerWaitLabel(minutes: live.waitMin, open: live.open, status: live.status)
                                 }
                                 Image(systemName: "chevron.right")
                                     .font(.caption.weight(.semibold))
@@ -36,15 +79,19 @@ struct PlanView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("route-stop-\(stop.slot)")
+                        .padding(.vertical, 4)
                     }
+                } header: {
+                    HStack {
+                        Text("Your route")
+                        Spacer()
+                        if session.isPlanning { ProgressView().controlSize(.mini) }
+                    }
+                } footer: {
+                    Text("Tap a stop to compare alternatives or pin a different ride.")
                 }
             }
-            Section("Preferences") {
-                NavigationLink {
-                    RidesView().environment(session)
-                } label: {
-                    Label("Ride Preferences", systemImage: "slider.horizontal.3")
-                }
+            Section {
                 Link("Powered by ThemeParks.wiki", destination: AppLinks.themeParksWiki)
                     .font(.footnote)
             }
@@ -55,6 +102,8 @@ struct PlanView: View {
             NavigationStack { RouteAlternatives(session: session, stop: stop) }
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $pickingLocation) { LocationPicker().environment(session) }
+        .sheet(isPresented: $editingVisit) { PlannerVisitSettings(session: session) }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -127,7 +176,7 @@ struct PlanView: View {
                 focusedStop = recommendation.route.first
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(pick.label).font(.system(.title, design: .serif).weight(.semibold))
+                    Text(pick.label).font(.title2.weight(.semibold))
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
@@ -138,6 +187,19 @@ struct PlanView: View {
             if pick.isRide, let live = session.board.wait(for: pick.actionId) {
                 PlannerWaitLabel(minutes: live.waitMin, open: live.open, status: live.status)
                     .font(.subheadline.weight(.medium).monospacedDigit())
+            }
+            if pick.isRide, let ride = session.catalog.ride(id: pick.actionId) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        completeRideButton(ride)
+                        alternativesButton(recommendation)
+                    }
+                    VStack(alignment: .leading) {
+                        completeRideButton(ride)
+                        alternativesButton(recommendation)
+                    }
+                }
+                .padding(.vertical, 4)
             }
             if session.forcedPick?.slot == 0 {
                 Button("Clear Pinned Stop", systemImage: "pin.slash") { session.clearForce() }
@@ -160,6 +222,65 @@ struct PlanView: View {
             }
         }
     }
+
+    private func completeRideButton(_ ride: ParkCatalog.Ride) -> some View {
+        Button("Rode it", systemImage: "checkmark") {
+            var next = session.state
+            next.bumpDone(ride: ride.id, delta: 1)
+            next.location = ride.locationKey
+            session.clearForce()
+            session.commit(next)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(session.busy)
+        .accessibilityHint("Records this ride, moves your starting location here, and updates your route")
+    }
+
+    private func alternativesButton(_ recommendation: Recommendation) -> some View {
+        Button("Alternatives", systemImage: "arrow.triangle.branch") { focusedStop = recommendation.route.first }
+            .buttonStyle(.bordered)
+    }
+}
+
+private struct PlannerVisitSettings: View {
+    let session: AppSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Arrival", selection: hour(\.arrivalHour)) { hourChoices }
+                    Picker("Departure", selection: hour(\.leaveHour)) { hourChoices }
+                } header: { Text("Disneyland Park") } footer: {
+                    Text("The planner uses your visit window to choose what fits in your day.")
+                }
+            }
+            .navigationTitle("Your Visit")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var hourChoices: some View {
+        ForEach(Array(stride(from: session.catalog.dayStartHour * 2, through: session.catalog.dayEndHour * 2, by: 1)), id: \.self) { halfHour in
+            Text(WaitFormatting.hourLabel(Double(halfHour) / 2)).tag(Double(halfHour) / 2)
+        }
+    }
+
+    private func hour(_ keyPath: WritableKeyPath<GuestState, Double>) -> Binding<Double> {
+        Binding(get: { session.state[keyPath: keyPath] }, set: { value in
+            var next = session.state
+            next[keyPath: keyPath] = value
+            if next.arrivalHour > next.leaveHour {
+                if keyPath == \GuestState.arrivalHour { next.leaveHour = value }
+                else { next.arrivalHour = value }
+            }
+            if next != session.state { session.commit(next) }
+        })
+    }
 }
 
 private struct RouteAlternatives: View {
@@ -177,6 +298,15 @@ private struct RouteAlternatives: View {
 
     var body: some View {
         List {
+            if stop.isRide, let ride = session.catalog.ride(id: stop.actionId) {
+                Section {
+                    NavigationLink {
+                        RidePreferences(session: session, ride: ride)
+                    } label: {
+                        Label("Rate this ride", systemImage: "slider.horizontal.3")
+                    }
+                }
+            }
             if stop.isRide, let wait = session.board.wait(for: stop.actionId) {
                 Section {
                     LabeledContent {

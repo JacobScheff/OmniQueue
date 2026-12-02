@@ -22,8 +22,6 @@ struct ForecastsView: View {
 
     @AppStorage("omniqueue.forecast.park") private var focusedParkID = "disneyland"
     @Namespace private var mapTransition
-    @Namespace private var previewControls
-    @Namespace private var expandedControls
     @State private var store = ForecastMapStore()
     @State private var location = ForecastMapLocation()
     @State private var centerWhenLocated = false
@@ -38,7 +36,6 @@ struct ForecastsView: View {
     @State private var now = Date()
     @State private var selectedTime: Int?
     @State private var playing = false
-    @State private var selectedRide: RideSelection?
     @State private var expandedRide: RideSelection?
     @State private var showsRides = false
     @State private var query = ""
@@ -99,9 +96,6 @@ struct ForecastsView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     if !store.parks.isEmpty { jumpMenu() }
                 }
-            }
-            .sheet(item: $selectedRide) { ride in
-                detailSheet(ride) { selectedRide = nil }
             }
             .sheet(isPresented: $showsRides, onDismiss: { query = "" }) {
                 if let focus { attractions(focus) }
@@ -205,6 +199,7 @@ struct ForecastsView: View {
         let preview = map(park, expanded: false, camera: $previewCamera)
             .frame(height: 330)
             .clipShape(.rect(cornerRadius: 21))
+            .accessibilityAction(named: "Expand map") { expandMap(park) }
         if #available(iOS 18.0, *) {
             preview.matchedTransitionSource(id: "park-map", in: mapTransition)
         } else {
@@ -230,12 +225,27 @@ struct ForecastsView: View {
             let data = store.data[item.id]
             return ParkPins(park: item, snapshot: data?.snapshot(at: selectedTime, now: nowTick), rides: data?.rides ?? [])
         }
-        return ZStack {
+        // Constrain MapKit to the card's actual size. Its intrinsic width can
+        // otherwise extend under the rounded clipping and cut off attribution.
+        return GeometryReader { geometry in
             if expanded {
-                mapTiles(pins, expanded: expanded, camera: camera).ignoresSafeArea()
+                mapTiles(pins, expanded: true, camera: camera)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
             } else {
-                mapTiles(pins, expanded: expanded, camera: camera)
-                    .onTapGesture { expandMap(park) }
+                mapTiles(pins, expanded: false, camera: camera)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .overlay(alignment: .top) {
+                        // Use the same immediate button action as the expand
+                        // control. Leave the native attribution strip uncovered
+                        // so its Legal link receives touches directly.
+                        Button { expandMap(park) } label: {
+                            Color.clear
+                                .frame(height: max(0, geometry.size.height - 44))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Expand park map")
+                    }
             }
         }
         .overlay(alignment: .top) {
@@ -246,7 +256,6 @@ struct ForecastsView: View {
                 locationMenu(park)
                 if expanded { jumpMenu(overMap: true) }
                 Spacer(minLength: 4)
-                MapCompass(scope: expanded ? expandedControls : previewControls)
                 Button {
                     if expanded {
                         restorePreviewCamera()
@@ -262,7 +271,7 @@ struct ForecastsView: View {
             .buttonStyle(.plain)
             .padding(10)
         }
-        .overlay(alignment: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if expanded {
                 timelineCard(park, compact: true)
                     .frame(maxWidth: 440)
@@ -273,13 +282,15 @@ struct ForecastsView: View {
     }
 
     private func expandMap(_ park: ForecastPark) {
-        guard !mapExpanded, selectedRide == nil else { return }
+        guard !mapExpanded else { return }
         expandedCamera = .camera(lastCamera ?? defaultCamera(park))
         mapExpanded = true
     }
 
     private func mapTiles(_ pins: [ParkPins], expanded: Bool, camera: Binding<MapCameraPosition>) -> some View {
-        Map(position: camera, interactionModes: .all, scope: expanded ? expandedControls : previewControls) {
+        // A preview tap opens the map immediately, without competing with
+        // MapKit's double-tap zoom recognizer. Pan/zoom/rotate in full screen.
+        Map(position: camera, interactionModes: expanded ? .all : []) {
             if location.authorized, let fix = location.fix {
                 Annotation("Your location", coordinate: fix.coordinate) {
                     ForecastLocationMarker(location: location)
@@ -291,6 +302,8 @@ struct ForecastsView: View {
                     Annotation(group.park.name, coordinate: coordinate(group.park)) {
                         Button { jump(to: group.park) } label: { parkPin(group) }
                             .buttonStyle(.plain)
+                            .allowsHitTesting(expanded)
+                            .accessibilityHidden(!expanded)
                     }
                 } else if let snapshot = group.snapshot {
                     ForEach(group.rides) { ride in
@@ -299,12 +312,14 @@ struct ForecastsView: View {
                                 Button {
                                     playing = false
                                     let selection = RideSelection(park: group.park, ride: ride)
-                                    if expanded { expandedRide = selection } else { selectedRide = selection }
+                                    expandedRide = selection
                                 } label: {
                                     WaitBadge(reading: reading, source: snapshot.source, compact: true)
                                         .frame(minHeight: 44)
                                 }
                                 .buttonStyle(.plain)
+                                .allowsHitTesting(expanded)
+                                .accessibilityHidden(!expanded)
                                 .accessibilityLabel("\(ride.name), \(reading.label), \(snapshot.source.rawValue)")
                             }
                         }
@@ -312,6 +327,7 @@ struct ForecastsView: View {
                 }
             }
         }
+        .mapControls { }
         .mapStyle(aerial ? .imagery(elevation: .realistic) : .standard(elevation: .flat))
         .onMapCameraChange(frequency: .continuous) { context in
             if mapExpanded == expanded, location.authorized, location.mapHeading != context.camera.heading {

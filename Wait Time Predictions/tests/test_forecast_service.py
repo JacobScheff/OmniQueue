@@ -106,7 +106,20 @@ class ForecastServiceTests(unittest.TestCase):
                "expected_timestamps": [300, 600, 900, 1200, 1500],
                "tokens": [[4], [6], [MISSING]]}
         self.assertEqual(legal_starts(day, ["ride"]), [600, 1200])
-        self.assertEqual(legal_starts(day, ["ride", "absent"]), [])
+        self.assertEqual(legal_starts(day, ["ride", "absent"]), [600, 1200])
+        self.assertEqual(legal_starts(day, ["absent"]), [])
+
+    def test_retired_seasonal_attractions_do_not_block_current_park_forecasts(self):
+        day = {"rides": [{"id": "coaster", "name": "Coaster"}],
+               "timestamps": [300, 600, 900], "expected_timestamps": [300, 600, 900, 1200],
+               "tokens": [[4], [6], [8]], "closing_at": 1500}
+        starts = legal_starts(day, ["coaster", "retired-halloween-maze"])
+        self.assertEqual(starts, [600, 900, 1200])
+        now = datetime.fromtimestamp(950, timezone.utc)
+        self.assertEqual(ForecastService.default_start(day, starts, True, now), 1200)
+        # An actual collection gap or partial row must still block later starts.
+        day["tokens"][1] = [MISSING]
+        self.assertEqual(legal_starts(day, ["coaster", "retired-halloween-maze"]), [600])
 
     def test_public_day_rejects_mixed_source_even_if_indexed(self):
         store = Mock()

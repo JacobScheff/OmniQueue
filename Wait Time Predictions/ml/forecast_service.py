@@ -39,7 +39,11 @@ def snapshot_bounds(ticks):
 
 def legal_starts(day, ride_ids):
     day = interpolate_day(modeling_day(day, set(ride_ids)))
-    if {ride["id"] for ride in day["rides"]} != set(ride_ids):
+    # Seasonal attractions can disappear from the collector's current catalog.
+    # align_day already supplies UNKNOWN for those model slots, and inference
+    # locks UNKNOWN rides. Require an observed modeled ride, not catalog equality.
+    # Missing buckets or partial rows for rides present today still block a start.
+    if not day["rides"]:
         return []
     ticks = day.get("expected_timestamps", day["timestamps"])
     if not ticks:

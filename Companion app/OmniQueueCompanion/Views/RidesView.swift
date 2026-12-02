@@ -1,9 +1,11 @@
 import SwiftUI
 
 struct RidesView: View {
-    @Environment(AppSession.self) private var session
+    let session: AppSession
     @State private var query = ""
-    @State private var sort: Sort = .priority
+    @State private var sort: Sort = .name
+    @State private var onlyMustDos = false
+    @State private var selectedRide: ParkCatalog.Ride?
 
     private enum Sort: String, CaseIterable {
         case priority = "My Priority"
@@ -12,85 +14,203 @@ struct RidesView: View {
     }
 
     private var rides: [ParkCatalog.Ride] {
-        session.catalog.rides.filter { query.isEmpty || FuzzyMatch.matches(query, in: $0.name, $0.hubName) }
-            .sorted { left, right in
-                switch sort {
-                case .priority:
-                    let lhs = session.state.score(for: left.id)
-                    let rhs = session.state.score(for: right.id)
-                    if lhs != rhs { return lhs > rhs }
-                case .wait:
-                    let lhs = session.board.wait(for: left.id)?.waitMin ?? .infinity
-                    let rhs = session.board.wait(for: right.id)?.waitMin ?? .infinity
-                    if lhs != rhs { return lhs < rhs }
-                case .name:
-                    break
-                }
-                return left.name.localizedStandardCompare(right.name) == .orderedAscending
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return session.catalog.rides.filter {
+            (!onlyMustDos || session.state.isMustDo($0.id)) &&
+            (search.isEmpty || FuzzyMatch.matches(search, in: $0.name, $0.hubName))
+        }.sorted { left, right in
+            switch sort {
+            case .priority:
+                let lhs = session.state.score(for: left.id)
+                let rhs = session.state.score(for: right.id)
+                if lhs != rhs { return lhs > rhs }
+            case .wait:
+                let lhs = session.board.wait(for: left.id)
+                let rhs = session.board.wait(for: right.id)
+                let a = lhs?.open == true ? lhs?.waitMin ?? .infinity : .infinity
+                let b = rhs?.open == true ? rhs?.waitMin ?? .infinity : .infinity
+                if a != b { return a < b }
+            case .name: break
             }
+            return left.name.localizedStandardCompare(right.name) == .orderedAscending
+        }
     }
 
     var body: some View {
-        List(rides) { ride in
-            NavigationLink {
-                RidePreferences(ride: ride)
-            } label: {
+        List {
+            Section {
+                PreferenceModePicker(session: session)
+                Toggle("Must-dos only", isOn: $onlyMustDos)
+            } footer: {
+                Text(session.usesAdvancedPrefs
+                     ? "Fine-tune each ride from 0–100. Changes update your route automatically."
+                     : "Choose how much you want to ride: Skip, Low, Medium, or High. Star your must-dos.")
+            }
+            Section {
+                if rides.isEmpty {
+                    ContentUnavailableView("No matching rides", systemImage: "magnifyingglass",
+                                           description: Text("Try another search or turn off the must-do filter."))
+                }
+                ForEach(rides) { ride in
+                    VStack(alignment: .leading, spacing: 12) {
+                        Button { selectedRide = ride } label: {
+                            HStack(alignment: .top, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(ride.name).font(.headline).foregroundStyle(.primary)
+                                    Text(ride.hubName).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "info.circle").foregroundStyle(Color.accentColor)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows ride details and visit history")
+                        RidePriorityControl(session: session, rideID: ride.id)
+                        HStack {
+                            MustDoButton(session: session, rideID: ride.id)
+                            Spacer(minLength: 8)
+                            if let live = session.board.wait(for: ride.id), live.status != "UNKNOWN" {
+                                Text(WaitFormatting.label(wait: live.waitMin, open: live.open, status: live.status))
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            let count = session.state.timesRidden(ride.id)
+                            if count > 0 {
+                                Label("Ridden \(count)×", systemImage: "checkmark.circle")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("ride-preference-\(ride.id)")
+                }
+            } header: {
                 HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(ride.name)
-                        Text(ride.hubName).font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("\(rides.count) rides")
                     Spacer()
-                    if session.state.mustDos[ride.id] > 0 {
-                        Image(systemName: "star.fill").foregroundStyle(Color.accentColor)
-                            .accessibilityLabel("Must-do")
-                    }
-                    if let live = session.board.wait(for: ride.id), live.status != "UNKNOWN" {
-                        Text(WaitFormatting.label(wait: live.waitMin, open: live.open, status: live.status))
-                            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    Menu {
+                        Picker("Sort by", selection: $sort) {
+                            ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                    } label: {
+                        Label(sort.rawValue, systemImage: "arrow.up.arrow.down").textCase(nil)
                     }
                 }
             }
-        }
-        .overlay {
-            if rides.isEmpty { ContentUnavailableView.search(text: query) }
         }
         .searchable(text: $query, prompt: "Ride or land")
         .navigationTitle("Ride Preferences")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Sort by", selection: $sort) {
-                        ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Toggle("Advanced Scores", isOn: Binding(
-                        get: { session.usesAdvancedPrefs }, set: session.setAdvancedPrefs
-                    ))
-                } label: {
-                    Label("Sort and settings", systemImage: "ellipsis.circle")
-                }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Undo", systemImage: "arrow.uturn.backward") { session.undo() }.disabled(!session.canUndo)
+                Button("Redo", systemImage: "arrow.uturn.forward") { session.redo() }.disabled(!session.canRedo)
             }
+        }
+        .sheet(item: $selectedRide) { ride in
+            NavigationStack {
+                RidePreferences(session: session, ride: ride)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { selectedRide = nil } }
+                    }
+            }
+            .presentationDragIndicator(.visible)
         }
     }
 }
 
-private struct RidePreferences: View {
-    @Environment(AppSession.self) private var session
-    @State private var draft: Double?
+struct PreferenceModePicker: View {
+    let session: AppSession
+
+    var body: some View {
+        Picker("Preference controls", selection: Binding(get: { session.usesAdvancedPrefs }, set: session.setAdvancedPrefs)) {
+            Text("Basic").tag(false)
+            Text("Advanced").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("preference-mode")
+    }
+}
+
+struct RidePreferences: View {
+    let session: AppSession
     let ride: ParkCatalog.Ride
 
     var body: some View {
         Form {
-            Section("Priority") {
-                if session.usesAdvancedPrefs {
-                    let score = session.state.score(for: ride.id)
-                    LabeledContent("Score", value: Int(draft ?? score).formatted())
-                    Slider(value: Binding(get: { draft ?? score }, set: { draft = $0 }), in: 0...100, step: 1) { editing in
-                        if !editing { commitScore() }
+            Section {
+                LabeledContent("Land", value: ride.hubName)
+                if let live = session.board.wait(for: ride.id) {
+                    LabeledContent("Standby", value: WaitFormatting.label(wait: live.waitMin, open: live.open, status: live.status))
+                }
+            }
+            Section {
+                PreferenceModePicker(session: session)
+                RidePriorityControl(session: session, rideID: ride.id)
+                Toggle("Must-do", isOn: Binding(
+                    get: { session.state.isMustDo(ride.id) },
+                    set: { enabled in
+                        guard enabled != session.state.isMustDo(ride.id) else { return }
+                        var next = session.state
+                        next.toggleMustDo(ride: ride.id)
+                        session.commit(next)
                     }
-                    .accessibilityLabel("Priority score")
+                ))
+            } header: { Text("Your priority") } footer: {
+                Text("Your route updates automatically when you change a preference.")
+            }
+            Section("Visit History") {
+                Stepper("Times ridden · \(session.state.timesRidden(ride.id))", value: Binding(
+                    get: { session.state.timesRidden(ride.id) },
+                    set: { value in
+                        var next = session.state
+                        next.bumpDone(ride: ride.id, delta: value - next.timesRidden(ride.id))
+                        if next != session.state { session.commit(next) }
+                    }
+                ), in: 0...20)
+            }
+        }
+        .navigationTitle(ride.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct MustDoButton: View {
+    let session: AppSession
+    let rideID: Int
+
+    var body: some View {
+        let mustDo = session.state.isMustDo(rideID)
+        Button {
+            var next = session.state
+            next.toggleMustDo(ride: rideID)
+            session.commit(next)
+        } label: {
+            Label("Must-do", systemImage: mustDo ? "star.fill" : "star")
+        }
+        .buttonStyle(.bordered)
+        .tint(mustDo ? Color.accentColor : .secondary)
+        .controlSize(.small)
+        .accessibilityValue(mustDo ? "On" : "Off")
+    }
+}
+
+private struct RidePriorityControl: View {
+    let session: AppSession
+    let rideID: Int
+    @State private var draft: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if session.usesAdvancedPrefs {
+                LabeledContent("Priority", value: "\(Int(draft ?? session.state.score(for: rideID))) / 100")
+                    .font(.subheadline.monospacedDigit())
+                Slider(value: Binding(get: { draft ?? session.state.score(for: rideID) }, set: { draft = $0 }),
+                       in: 0...100, step: 1, onEditingChanged: { if !$0 { commitScore() } })
+                    .accessibilityLabel("Ride priority")
+                    .accessibilityValue("\(Int(draft ?? session.state.score(for: rideID))) out of 100")
                     .accessibilityAdjustableAction { direction in
+                        let score = draft ?? session.state.score(for: rideID)
                         switch direction {
                         case .increment: draft = min(100, score + 1)
                         case .decrement: draft = max(0, score - 1)
@@ -98,44 +218,29 @@ private struct RidePreferences: View {
                         }
                         commitScore()
                     }
-                } else {
-                    Picker("Priority", selection: Binding(
-                        get: { session.state.level(for: ride.id) },
-                        set: { value in change { $0.setLevel(value, ride: ride.id) } }
-                    )) {
-                        ForEach(PriorityLevel.allCases) { level in
-                            Text(level.title).tag(level)
-                        }
+            } else {
+                Picker("Ride priority", selection: Binding(
+                    get: { session.state.level(for: rideID) },
+                    set: { level in
+                        var next = session.state
+                        next.setLevel(level, ride: rideID)
+                        if next != session.state { session.commit(next) }
                     }
+                )) {
+                    ForEach(PriorityLevel.allCases) { Text($0.title).tag($0) }
                 }
-                Toggle("Must-do", isOn: Binding(
-                    get: { session.state.mustDos[ride.id] > 0 },
-                    set: { enabled in
-                        if enabled != (session.state.mustDos[ride.id] > 0) { change { $0.toggleMustDo(ride: ride.id) } }
-                    }
-                ))
-            }
-            Section("Visit History") {
-                let count = session.state.history[ride.id]
-                Stepper("Times ridden · \(count)", value: Binding(
-                    get: { session.state.history[ride.id] },
-                    set: { value in change { $0.bumpDone(ride: ride.id, delta: value - count) } }
-                ), in: 0...20)
+                .pickerStyle(.segmented)
             }
         }
-        .navigationTitle(ride.name)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func change(_ update: (inout GuestState) -> Void) {
-        var state = session.state
-        update(&state)
-        if state != session.state { session.commit(state) }
+        .onChange(of: session.usesAdvancedPrefs) { _, _ in commitScore() }
+        .onDisappear { commitScore() }
     }
 
     private func commitScore() {
         guard let draft else { return }
-        change { $0.setScore(draft, ride: ride.id) }
+        var next = session.state
+        next.setScore(draft, ride: rideID)
         self.draft = nil
+        if next != session.state { session.commit(next) }
     }
 }

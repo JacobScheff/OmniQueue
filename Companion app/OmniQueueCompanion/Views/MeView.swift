@@ -36,7 +36,7 @@ struct MeView: View {
                 }
             }
             Section("Ride Preferences") {
-                NavigationLink { RidesView().environment(session) } label: {
+                NavigationLink { RidesView(session: session) } label: {
                     Label("Manage Rides", systemImage: "slider.horizontal.3")
                 }
                 Toggle(isOn: Binding(get: { session.usesAdvancedPrefs }, set: session.setAdvancedPrefs)) {

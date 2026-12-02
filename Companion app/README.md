@@ -1,8 +1,10 @@
 # OmniQueue Companion (iOS)
 
-OmniQueue opens to **Forecasts**, with one MapKit map for the ten parks in the Python wait-time lab. Pan between nearby parks, zoom out to see park averages, or use **Jump to a park** to move the camera. The scrubber moves through the focused park’s operating day and shows other visible parks’ waits at the same instant. **Now** returns to live waits. The attraction chart shows recorded waits, the current median forecast, and its 10th–90th percentile range. Displaying position and heading on the map uses optional Apple Maps location access.
+OmniQueue opens to **Forecasts**, with a MapKit preview for the ten parks in the Python wait-time lab. Tap the preview or its expand button to explore the interactive map. In full screen, pan between nearby parks, zoom out to see park averages, or use **Jump to a park** to move the camera. The scrubber moves through the focused park’s operating day and shows other visible parks’ waits at the same instant. **Now** returns to live waits. The attraction chart shows recorded waits, the current median forecast, and its 10th–90th percentile range. Displaying position and heading on the map uses optional Apple Maps location access. Native Apple Maps attribution stays visible and interactive; the timeline sits below the map in full screen.
 
-Switch to **Planner** for the Disneyland itinerary. The bundled v2 ONNX route model and live Disneyland wait feed start when you open Planner. Guest state stays on-device, and planner settings are available under **Me**.
+Switch to **Planner** for the Disneyland itinerary. The bundled v2 ONNX route model and live Disneyland wait feed start when you open Planner. Adjust your starting location, visit hours, and ride preferences directly from Planner. Ride Preferences has inline Skip/Low/Medium/High choices in Basic mode and 0–100 sliders in Advanced mode, plus must-dos, search, sorting, and undo/redo. Tap a ride’s name for details and visit history. Tap a route stop to compare alternatives or rate the ride; **Rode it** records the next ride and moves the planner’s starting location there. Guest state stays on-device, and planner settings are also available under **Me**.
+
+The forecast service must include the current `legal_starts` logic: seasonal attractions absent from today’s collector catalog use the model’s existing UNKNOWN slots instead of blocking the entire park’s forecasts. Deploy the updated service as well as rebuilding the iOS app for the Universal forecast fix.
 
 ### Future forecast-based planner
 
