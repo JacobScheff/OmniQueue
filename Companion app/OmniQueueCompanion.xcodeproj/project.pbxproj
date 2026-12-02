@@ -20,6 +20,7 @@
 		8B040000000000000000002E /* OmniQueueCompanionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000002D /* OmniQueueCompanionApp.swift */; };
 		8B0400000000000000000030 /* StateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000002F /* StateStore.swift */; };
 		8B0400000000000000000036 /* DisclaimerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000035 /* DisclaimerView.swift */; };
+		8B040000000000000000005C /* VisitLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000005B /* VisitLayout.swift */; };
 		8B040000000000000000003C /* LocationPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000003B /* LocationPicker.swift */; };
 		8B040000000000000000003E /* MeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000003D /* MeView.swift */; };
 		8B0400000000000000000040 /* PlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000003F /* PlanView.swift */; };
@@ -51,6 +52,7 @@
 		8B040000000000000000002D /* OmniQueueCompanionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OmniQueueCompanionApp.swift; sourceTree = "<group>"; };
 		8B040000000000000000002F /* StateStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StateStore.swift; sourceTree = "<group>"; };
 		8B0400000000000000000035 /* DisclaimerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisclaimerView.swift; sourceTree = "<group>"; };
+		8B040000000000000000005B /* VisitLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisitLayout.swift; sourceTree = "<group>"; };
 		8B040000000000000000003B /* LocationPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationPicker.swift; sourceTree = "<group>"; };
 		8B040000000000000000003D /* MeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeView.swift; sourceTree = "<group>"; };
 		8B040000000000000000003F /* PlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanView.swift; sourceTree = "<group>"; };
@@ -166,6 +168,7 @@
 			isa = PBXGroup;
 			children = (
 				8B0400000000000000000035 /* DisclaimerView.swift */,
+				8B040000000000000000005B /* VisitLayout.swift */,
 			);
 			path = Components;
 			sourceTree = "<group>";
@@ -274,6 +277,7 @@
 				8B040000000000000000002E /* OmniQueueCompanionApp.swift in Sources */,
 				8B0400000000000000000030 /* StateStore.swift in Sources */,
 				8B0400000000000000000036 /* DisclaimerView.swift in Sources */,
+				8B040000000000000000005C /* VisitLayout.swift in Sources */,
 				8B040000000000000000003C /* LocationPicker.swift in Sources */,
 				8B040000000000000000003E /* MeView.swift in Sources */,
 				8B0400000000000000000040 /* PlanView.swift in Sources */,

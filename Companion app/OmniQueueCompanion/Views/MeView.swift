@@ -4,79 +4,68 @@ struct MeView: View {
     @Environment(AppSession.self) private var session
     @Binding var appearance: AppAppearance
     @State private var pickingLocation = false
+    @State private var editingVisit = false
     @State private var confirmClearData = false
 
     var body: some View {
-        Form {
-            Section("Disneyland Park") {
-                Button { pickingLocation = true } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "mappin.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Current location").font(.caption).foregroundStyle(.secondary)
-                            Text(session.locationName).font(.headline).foregroundStyle(.primary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                Picker(selection: hour(\.arrivalHour, in: session)) {
-                    hourChoices(session)
-                } label: {
-                    Label("Arrival", systemImage: "sun.horizon")
-                }
-                Picker(selection: hour(\.leaveHour, in: session)) {
-                    hourChoices(session)
-                } label: {
-                    Label("Departure", systemImage: "moon.stars")
-                }
-            }
-            Section("Ride Preferences") {
+        VisitPage {
+            parkPass
+            VisitSection(title: "Ride preferences") {
                 NavigationLink { RidesView(session: session) } label: {
-                    Label("Manage Rides", systemImage: "slider.horizontal.3")
+                    VisitSettingLabel(title: "Manage rides", symbol: "slider.horizontal.3")
                 }
+                .buttonStyle(.plain)
+                Divider()
                 Toggle(isOn: Binding(get: { session.usesAdvancedPrefs }, set: session.setAdvancedPrefs)) {
-                    Label("Advanced Ride Scores", systemImage: "dial.medium")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Advanced ride scores")
+                        Text(session.usesAdvancedPrefs ? "Rate each ride from 0 to 100" : "Skip, low, medium or high")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
+                .padding(.vertical, 12)
             }
-            Section("Appearance") {
-                Picker("Theme", selection: $appearance) {
+            VisitSection(title: "Appearance") {
+                Picker("Appearance", selection: $appearance) {
                     ForEach(AppAppearance.allCases, id: \.self) { choice in
                         Text(choice.rawValue.capitalized).tag(choice)
                     }
                 }
                 .pickerStyle(.segmented)
+                .padding(.vertical, 14)
             }
-            Section("Planner Data") {
-                Button("Undo", systemImage: "arrow.uturn.backward") { session.undo() }
-                    .disabled(!session.canUndo)
-                Button("Redo", systemImage: "arrow.uturn.forward") { session.redo() }
-                    .disabled(!session.canRedo)
-                Button(role: .destructive) { confirmClearData = true } label: {
-                    Label("Clear Planner Data", systemImage: "trash")
+            VisitSection(title: "Planner data") {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { historyActions }
+                    VStack(alignment: .leading) { historyActions }
                 }
+                .buttonStyle(.bordered)
+                .padding(.vertical, 12)
+                Divider()
+                Button("Clear planner data", systemImage: "trash", role: .destructive) {
+                    confirmClearData = true
+                }
+                .frame(minHeight: 48)
             }
-            Section {
-                Link(destination: AppLinks.marketing) { Label("Website", systemImage: "globe") }
-                Link(destination: AppLinks.privacy) { Label("Privacy Policy", systemImage: "hand.raised") }
-                Link(destination: AppLinks.support) { Label("Support", systemImage: "questionmark.circle") }
-                Link(destination: AppLinks.onnxRuntimeLicense) { Label("ONNX Runtime License", systemImage: "doc.text") }
-                Text(AppLinks.versionLabel).foregroundStyle(.secondary)
-            } header: {
-                Text("About")
-            } footer: {
+            VisitSection(title: "About OmniQueue") {
+                externalLink("Website", url: AppLinks.marketing)
+                Divider()
+                externalLink("Privacy policy", url: AppLinks.privacy)
+                Divider()
+                externalLink("Support", url: AppLinks.support)
+                Divider()
+                externalLink("ONNX Runtime license", url: AppLinks.onnxRuntimeLicense)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(AppLinks.versionLabel).font(.caption.monospaced())
                 Text("OmniQueue is an independent app. Planner preferences and visit history stay on this device. Forecast requests include the park and operating date. Location is optional and is used to display your position and heading with Apple Maps.")
+                    .font(.footnote)
             }
+            .foregroundStyle(.secondary)
         }
         .navigationTitle("Me")
-        .sheet(isPresented: $pickingLocation) {
-            LocationPicker()
-                .environment(session)
-        }
+        .sheet(isPresented: $pickingLocation) { LocationPicker().environment(session) }
+        .sheet(isPresented: $editingVisit) { PlannerVisitSettings(session: session) }
         .confirmationDialog("Clear planner data?", isPresented: $confirmClearData, titleVisibility: .visible) {
             Button("Clear Data", role: .destructive) { session.reset() }
         } message: {
@@ -84,17 +73,66 @@ struct MeView: View {
         }
     }
 
-    private func hourChoices(_ session: AppSession) -> some View {
-        let hours = stride(from: session.catalog.dayStartHour * 2, through: session.catalog.dayEndHour * 2, by: 1)
-            .map { Double($0) / 2 }
-        return ForEach(hours, id: \.self) { Text(WaitFormatting.hourLabel($0)).tag($0) }
+    private var parkPass: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("YOUR PARK PASS").font(.caption.monospaced().weight(.semibold)).tracking(1.5)
+                    Spacer()
+                    Image(systemName: "ticket").imageScale(.large).accessibilityHidden(true)
+                }
+                Text("Disneyland Park")
+                    .font(.system(.largeTitle, design: .serif).weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Divider().overlay(.white.opacity(0.4))
+                HStack(spacing: 28) {
+                    passCount(session.state.history.reduce(0, +), title: "Rides logged")
+                    passCount(session.state.mustDos.filter { $0 > 0 }.count, title: "Must-dos")
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(22)
+            .background(LinearGradient(colors: [Color(red: 0.48, green: 0.19, blue: 0.11),
+                                               Color(red: 0.37, green: 0.17, blue: 0.18)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            VStack(spacing: 0) {
+                Button { pickingLocation = true } label: {
+                    VisitSettingLabel(title: "Current location", symbol: "location", value: session.locationName)
+                }
+                Divider()
+                Button { editingVisit = true } label: {
+                    VisitSettingLabel(title: "Visit hours", symbol: "clock", value: session.state.visitHoursLabel)
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+        }
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(.rect(cornerRadius: 22))
     }
 
-    private func hour(_ keyPath: WritableKeyPath<GuestState, Double>, in session: AppSession) -> Binding<Double> {
-        Binding(get: { session.state[keyPath: keyPath] }, set: { value in
-            var updated = session.state
-            updated[keyPath: keyPath] = value
-            if updated != session.state { session.commit(updated) }
-        })
+    private func passCount(_ count: Int, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(count, format: .number).font(.title2.bold().monospacedDigit())
+            Text(title).font(.subheadline)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var historyActions: some View {
+        Button("Undo", systemImage: "arrow.uturn.backward") { session.undo() }.disabled(!session.canUndo)
+        Button("Redo", systemImage: "arrow.uturn.forward") { session.redo() }.disabled(!session.canRedo)
+    }
+
+    private func externalLink(_ title: String, url: URL) -> some View {
+        Link(destination: url) {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: "arrow.up.right").font(.caption.bold())
+            }
+            .frame(minHeight: 46)
+            .contentShape(Rectangle())
+        }
     }
 }

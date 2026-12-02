@@ -36,6 +36,7 @@ struct ForecastsView: View {
     @State private var now = Date()
     @State private var selectedTime: Int?
     @State private var playing = false
+    @State private var previewRide: RideSelection?
     @State private var expandedRide: RideSelection?
     @State private var showsRides = false
     @State private var query = ""
@@ -97,6 +98,7 @@ struct ForecastsView: View {
                     if !store.parks.isEmpty { jumpMenu() }
                 }
             }
+            .sheet(item: $previewRide) { ride in detailSheet(ride) { previewRide = nil } }
             .sheet(isPresented: $showsRides, onDismiss: { query = "" }) {
                 if let focus { attractions(focus) }
             }
@@ -228,25 +230,8 @@ struct ForecastsView: View {
         // Constrain MapKit to the card's actual size. Its intrinsic width can
         // otherwise extend under the rounded clipping and cut off attribution.
         return GeometryReader { geometry in
-            if expanded {
-                mapTiles(pins, expanded: true, camera: camera)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-            } else {
-                mapTiles(pins, expanded: false, camera: camera)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .overlay(alignment: .top) {
-                        // Use the same immediate button action as the expand
-                        // control. Leave the native attribution strip uncovered
-                        // so its Legal link receives touches directly.
-                        Button { expandMap(park) } label: {
-                            Color.clear
-                                .frame(height: max(0, geometry.size.height - 44))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Expand park map")
-                    }
-            }
+            mapTiles(pins, expanded: expanded, camera: camera)
+                .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .overlay(alignment: .top) {
             HStack(spacing: 8) {
@@ -288,9 +273,7 @@ struct ForecastsView: View {
     }
 
     private func mapTiles(_ pins: [ParkPins], expanded: Bool, camera: Binding<MapCameraPosition>) -> some View {
-        // A preview tap opens the map immediately, without competing with
-        // MapKit's double-tap zoom recognizer. Pan/zoom/rotate in full screen.
-        Map(position: camera, interactionModes: expanded ? .all : []) {
+        Map(position: camera, interactionModes: .all) {
             if location.authorized, let fix = location.fix {
                 Annotation("Your location", coordinate: fix.coordinate) {
                     ForecastLocationMarker(location: location)
@@ -302,8 +285,6 @@ struct ForecastsView: View {
                     Annotation(group.park.name, coordinate: coordinate(group.park)) {
                         Button { jump(to: group.park) } label: { parkPin(group) }
                             .buttonStyle(.plain)
-                            .allowsHitTesting(expanded)
-                            .accessibilityHidden(!expanded)
                     }
                 } else if let snapshot = group.snapshot {
                     ForEach(group.rides) { ride in
@@ -312,14 +293,13 @@ struct ForecastsView: View {
                                 Button {
                                     playing = false
                                     let selection = RideSelection(park: group.park, ride: ride)
-                                    expandedRide = selection
+                                    if expanded { expandedRide = selection }
+                                    else { previewRide = selection }
                                 } label: {
                                     WaitBadge(reading: reading, source: snapshot.source, compact: true)
                                         .frame(minHeight: 44)
                                 }
                                 .buttonStyle(.plain)
-                                .allowsHitTesting(expanded)
-                                .accessibilityHidden(!expanded)
                                 .accessibilityLabel("\(ride.name), \(reading.label), \(snapshot.source.rawValue)")
                             }
                         }
