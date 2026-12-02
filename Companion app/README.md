@@ -6,11 +6,13 @@ Switch to **Planner** for the Disneyland itinerary. The bundled v2 ONNX route mo
 
 The forecast service must include the current `legal_starts` logic: seasonal attractions absent from today’s collector catalog use the model’s existing UNKNOWN slots instead of blocking the entire park’s forecasts. Deploy the updated service as well as rebuilding the iOS app for the Universal forecast fix.
 
-On the Disneyland map, tap **Route** to see your itinerary, or open it from Planner with **Show route on map**. The blue line connects your starting point and all stops. Short, evenly spaced gradients travel along the line in walking order and stay off when Reduce Motion is enabled. Route rides have a small stop number beside the standard wait marker. Tap a ride card or its marker to highlight the stop in both places. Use **Edit stops** to choose an alternative and update the route. Use **Fit route** to bring all stops back into view. The route uses the live planner and OpenStreetMap walkway data. Apple Maps 3D imagery remains available in both the compact and full-screen map.
+### Forecast routes
 
-### Future forecast-based planner
+Tap **Route** on any park map with a wait forecast. Use **Show forecast route on map** in Planner to open Disneyland’s forecast route. Select a future time on the map timeline before tapping **Route** to plan from that time. **Route settings** saves the starting point, departure time, and ride preferences for each park on this device. At Disneyland the settings start from the saved Planner location, visit hours, preferences, must-dos, and completed rides.
 
-The [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` is the reference for planning routes from time-varying forecasts. When replacing the ONNX planner, use the selected park’s forecast and match its attraction IDs to that park’s walk data. Keep park-specific preferences and visit history scoped to the park so adding new parks preserves existing Disneyland plans. The map matches the planner catalog to the selected park by entity ID and looks for a bundled `WalkRoutes-<park entity ID>.json` using that catalog’s routing node IDs.
+The map route uses the [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` as its reference. The Swift search uses the p90 wait forecast at each five-minute queue-entry opportunity, ride duration, a five-minute buffer, squared preference rewards, walking costs, and operating probability when supplied. The route must include every outstanding must-do and reach the exit by the earlier of the selected departure and the forecast horizon. A completed search proves the best score on this grid under the supplied forecasts and walking estimates. The progress bar tracks the search. If you stop early, any best feasible route found so far remains visible. Use the arrows to browse all tied attraction orders after the search completes.
+
+The app computes routes on-device from the downloaded forecast and attraction coordinates. Disneyland uses bundled OpenStreetMap paths for mapped rides. Dashed legs show straight-line estimates with a distance allowance for walking. For parks without a mapped entrance, the default start and return point is the park map point. Missing ride durations are estimated at five minutes, and attractions without locations can’t be scheduled. Tap a stop card or map marker to highlight it, or tap **Fit route** to bring the itinerary into view.
 
 ### Build
 
@@ -35,6 +37,16 @@ python3 "Companion app/export_park_data.py"
 ```
 
 Copy an updated `v2.onnx` from `Park/companion/model/` into `OmniQueueCompanion/Resources/` if the checkpoint changes.
+
+Run the Swift route regression tests from the repo root on macOS:
+
+```bash
+xcrun swiftc -O \
+  "Companion app"/OmniQueueCompanion/Engine/{ForecastRouteSearch,ForecastClient,WaitTimeService,FuzzyMatch}.swift \
+  "Companion app"/OmniQueueCompanion/Models/{PlannerMapRoute,ParkCatalog,GuestState,WaitBoard}.swift \
+  "Companion app/Tests/ForecastRouteSearchTests.swift" -o /tmp/omniqueue-route-tests
+/tmp/omniqueue-route-tests
+```
 
 ## App Store Connect
 

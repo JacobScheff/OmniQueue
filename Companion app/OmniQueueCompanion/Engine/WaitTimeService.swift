@@ -141,32 +141,21 @@ actor WaitTimeService {
     private func buildNameIndex() -> [String: Int] {
         var index: [String: Int] = [:]
         for ride in catalog.rides {
-            index[normalize(ride.name)] = ride.id
+            index[FuzzyMatch.fold(ride.name)] = ride.id
         }
         for (alias, idx) in catalog.nameAliases {
-            index[normalize(alias)] = idx
+            index[FuzzyMatch.fold(alias)] = idx
         }
         return index
     }
 
     private func resolve(entityId: String?, name: String, byEntity: [String: Int], nameIndex: [String: Int]) -> Int? {
         if let entityId, let id = byEntity[entityId] { return id }
-        let key = normalize(name)
+        let key = FuzzyMatch.fold(name)
         if let id = nameIndex[key] { return id }
         for (cand, idx) in nameIndex where cand.contains(key) || key.contains(cand) {
             return idx
         }
         return nil
-    }
-
-    private func normalize(_ name: String) -> String {
-        var text = name.folding(options: .diacriticInsensitive, locale: .current).lowercased()
-        text = text.replacingOccurrences(of: "&", with: " and ")
-        text = text.replacingOccurrences(of: "™", with: "")
-        text = text.replacingOccurrences(of: "®", with: "")
-        let allowed = CharacterSet.alphanumerics.union(.whitespaces)
-        text = text.unicodeScalars.map { allowed.contains($0) ? Character($0) : " " }.map(String.init).joined()
-        while text.contains("  ") { text = text.replacingOccurrences(of: "  ", with: " ") }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

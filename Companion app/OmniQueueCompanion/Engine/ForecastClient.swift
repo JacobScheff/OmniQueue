@@ -22,8 +22,8 @@ struct ForecastPark: Decodable, Identifiable, Equatable, Sendable {
     }
 }
 
-struct ForecastRide: Decodable, Identifiable, Sendable {
-    struct Coordinate: Decodable, Sendable {
+struct ForecastRide: Decodable, Equatable, Identifiable, Sendable {
+    struct Coordinate: Decodable, Equatable, Sendable {
         let latitude: Double
         let longitude: Double
     }
@@ -56,13 +56,14 @@ enum ForecastWait: Decodable, Equatable, Sendable {
     var chartMinutes: Int { numericMinutes ?? 300 }
 }
 
-struct ForecastReading: Decodable, Identifiable, Sendable {
+struct ForecastReading: Decodable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let status: String
     let wait: ForecastWait?
     let p10: ForecastWait?
     let p90: ForecastWait?
+    let operatingProbability: Double?
 
     var label: String {
         switch wait {
@@ -84,7 +85,7 @@ struct ForecastReading: Decodable, Identifiable, Sendable {
 
 }
 
-struct ForecastFrame: Decodable, Sendable {
+struct ForecastFrame: Decodable, Equatable, Sendable {
     let timestamp: Int
     let source: String?
     let rides: [ForecastReading]
@@ -112,7 +113,7 @@ struct ForecastLiveWaits: Sendable {
     let fetchedAt: Date
 }
 
-struct WaitForecast: Decodable, Sendable {
+struct WaitForecast: Decodable, Equatable, Sendable {
     let date: String
     let kind: String
     let start: Int
@@ -189,7 +190,7 @@ actor ForecastClient {
         let readings = attractions.map { item in
             let wait = item.waitMinutes.map { $0 > 300 ? ForecastWait.overflow : .minutes($0) }
             return (item.id, ForecastReading(id: item.id, name: item.name, status: item.rideStatus,
-                                             wait: wait, p10: nil, p90: nil))
+                                             wait: wait, p10: nil, p90: nil, operatingProbability: nil))
         }
         return ForecastLiveWaits(rides: rides, readings: Dictionary(readings, uniquingKeysWith: { first, _ in first }),
                                  fetchedAt: fetchedAt)

@@ -35,6 +35,7 @@ struct ForecastMapData {
     private(set) var day: ForecastDay?
     var etag: String?
     private(set) var forecast: WaitForecast?
+    private(set) var forecastRevision = UUID()
     var loadedAt: Date?
     var liveFailed = false
     var dayFailed = false
@@ -60,7 +61,9 @@ struct ForecastMapData {
     }
 
     mutating func updateForecast(_ value: WaitForecast?) {
+        guard forecast != value else { return }
         forecast = value
+        forecastRevision = UUID()
         predictions = Dictionary((value?.snapshots ?? []).map { ($0.timestamp, WaitSnapshot(frame: $0, source: .forecast)) },
                                  uniquingKeysWith: { first, _ in first })
     }

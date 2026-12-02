@@ -11,7 +11,7 @@ struct PlanView: View {
         VisitPage {
             nextStopCard
             Button(action: showRouteMap) {
-                Label("Show route on map", systemImage: "map")
+                Label("Show forecast route on map", systemImage: "map")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
@@ -313,41 +313,6 @@ struct RouteAlternatives: View {
     private func finishEdit() {
         if let onEdit { onEdit() }
         else { dismiss() }
-    }
-}
-
-struct RouteOverview: View {
-    let planner: AppSession
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Label(planner.locationName, systemImage: "location.circle")
-                    .accessibilityLabel("Starting from \(planner.locationName)")
-                ForEach(planner.recommendation?.route ?? []) { stop in
-                    NavigationLink {
-                        RouteAlternatives(session: planner, stop: stop, onEdit: { dismiss() })
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("\(stop.slot + 1). \(stop.label)")
-                                if stop.isRide {
-                                    RouteStandbyWait(wait: planner.board.wait(for: stop.actionId))
-                                        .font(.subheadline)
-                                }
-                            }
-                            if planner.forcedPick?.slot == stop.slot {
-                                Image(systemName: "pin.fill").accessibilityLabel("Pinned")
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Itinerary")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }
     }
 }
 

@@ -304,7 +304,8 @@ class ForecastService:
                         wait = ride["wait_minutes"] or {}
                         rides.append({"id": ride["id"], "name": ride["name"],
                                       "status": ride.get("status", "OPERATING" if wait else "DOWN"),
-                                      "wait": wait.get("p50"), "p10": wait.get("p10"), "p90": wait.get("p90")})
+                                      "wait": wait.get("p50"), "p10": wait.get("p10"), "p90": wait.get("p90"),
+                                      "operating_probability": ride.get("operating_probability")})
                     snapshots.append({"timestamp": int(datetime.fromisoformat(frame["time"]).timestamp()),
                                       "rides": rides})
                 split = next((label for label in ("train", "validation", "test")

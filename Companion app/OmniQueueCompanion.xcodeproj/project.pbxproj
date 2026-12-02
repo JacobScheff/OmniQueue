@@ -34,8 +34,10 @@
 		8B040000000000000000004C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004B /* PrivacyInfo.xcprivacy */; };
 		8B040000000000000000004E /* FuzzyMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004D /* FuzzyMatch.swift */; };
 		8B0400000000000000000050 /* AppLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004F /* AppLinks.swift */; };
+		8B0400000000000000000064 /* ForecastRouteEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000063 /* ForecastRouteEditor.swift */; };
 		8B0400000000000000000053 /* ForecastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000052 /* ForecastsView.swift */; };
 		8B0400000000000000000055 /* ForecastClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000054 /* ForecastClient.swift */; };
+		8B0400000000000000000062 /* ForecastRouteSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000061 /* ForecastRouteSearch.swift */; };
 		8B0400000000000000000058 /* ForecastMapData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000057 /* ForecastMapData.swift */; };
 		8B040000000000000000005A /* ForecastRideDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000059 /* ForecastRideDetail.swift */; };
 /* End PBXBuildFile section */
@@ -68,9 +70,11 @@
 		8B040000000000000000004B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		8B040000000000000000004D /* FuzzyMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuzzyMatch.swift; sourceTree = "<group>"; };
 		8B040000000000000000004F /* AppLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLinks.swift; sourceTree = "<group>"; };
+		8B0400000000000000000063 /* ForecastRouteEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastRouteEditor.swift; sourceTree = "<group>"; };
 		8B0400000000000000000052 /* ForecastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastsView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000054 /* ForecastClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastClient.swift; sourceTree = "<group>"; };
 		8B0400000000000000000056 /* ForecastConfig.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ForecastConfig.plist; sourceTree = "<group>"; };
+		8B0400000000000000000061 /* ForecastRouteSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastRouteSearch.swift; sourceTree = "<group>"; };
 		8B0400000000000000000057 /* ForecastMapData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastMapData.swift; sourceTree = "<group>"; };
 		8B0400000000000000000059 /* ForecastRideDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastRideDetail.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -141,6 +145,7 @@
 				8B0400000000000000000023 /* WaitTimeService.swift */,
 				8B0400000000000000000054 /* ForecastClient.swift */,
 				8B0400000000000000000057 /* ForecastMapData.swift */,
+				8B0400000000000000000061 /* ForecastRouteSearch.swift */,
 				8B040000000000000000004D /* FuzzyMatch.swift */,
 			);
 			path = Engine;
@@ -164,6 +169,7 @@
 				8B0400000000000000000041 /* RidesView.swift */,
 				8B0400000000000000000043 /* RootView.swift */,
 				8B0400000000000000000052 /* ForecastsView.swift */,
+				8B0400000000000000000063 /* ForecastRouteEditor.swift */,
 				8B0400000000000000000059 /* ForecastRideDetail.swift */,
 			);
 			path = Views;
@@ -276,6 +282,7 @@
 				8B0400000000000000000024 /* WaitTimeService.swift in Sources */,
 				8B0400000000000000000055 /* ForecastClient.swift in Sources */,
 				8B0400000000000000000058 /* ForecastMapData.swift in Sources */,
+				8B0400000000000000000062 /* ForecastRouteSearch.swift in Sources */,
 				8B040000000000000000004E /* FuzzyMatch.swift in Sources */,
 				8B0400000000000000000026 /* GuestState.swift in Sources */,
 				8B0400000000000000000060 /* PlannerMapRoute.swift in Sources */,
@@ -292,6 +299,7 @@
 				8B0400000000000000000042 /* RidesView.swift in Sources */,
 				8B0400000000000000000044 /* RootView.swift in Sources */,
 				8B0400000000000000000053 /* ForecastsView.swift in Sources */,
+				8B0400000000000000000064 /* ForecastRouteEditor.swift in Sources */,
 				8B040000000000000000005A /* ForecastRideDetail.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -4,7 +4,7 @@
 
 The iOS forecast API uses Render's Free web service and Firestore's free quota. It reads five-minute observations from the existing Vercel collector and executes the same PyTorch prediction code as the local lab. Firestore stores model checkpoints, activation metadata, and the wait history. Days sourced from the live collector can appear in the app. The paid, mixed-source, and unlabeled archive stays private for internal use.
 
-The forecast service caches recent results in memory. Firestore keeps the first live forecast issued for each park's operating day. Historical requests can show that saved forecast or replay another start with the currently published model. This limits archive growth on Firestore's 1 GiB free tier.
+The forecast service caches recent results in memory. Firestore keeps the first live forecast issued for each park's operating day. Historical requests can show that saved forecast or replay another start with the currently published model. This limits archive growth on Firestore's 1 GiB free tier. Forecast snapshots include each attraction’s p10, p50, and p90 waits and its operating probability when the model supplies one. The mobile route search uses p90 and operating probability on-device.
 
 ### Model publication
 
