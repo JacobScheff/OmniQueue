@@ -14,6 +14,7 @@
 		8B0400000000000000000022 /* OnnxRecommender.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000021 /* OnnxRecommender.swift */; };
 		8B0400000000000000000024 /* WaitTimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000023 /* WaitTimeService.swift */; };
 		8B0400000000000000000026 /* GuestState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000025 /* GuestState.swift */; };
+		8B0400000000000000000060 /* PlannerMapRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000005F /* PlannerMapRoute.swift */; };
 		8B0400000000000000000028 /* ParkCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000027 /* ParkCatalog.swift */; };
 		8B040000000000000000002A /* Recommendation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000029 /* Recommendation.swift */; };
 		8B040000000000000000002C /* WaitBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000002B /* WaitBoard.swift */; };
@@ -27,6 +28,7 @@
 		8B0400000000000000000042 /* RidesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000041 /* RidesView.swift */; };
 		8B0400000000000000000044 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000043 /* RootView.swift */; };
 		8B0400000000000000000046 /* ParkData.json in Resources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000045 /* ParkData.json */; };
+		8B040000000000000000005E /* WalkRoutes-7340550b-c14d-4def-80bb-acdb51d49a66.json in Resources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000005D /* WalkRoutes-7340550b-c14d-4def-80bb-acdb51d49a66.json */; };
 		8B0400000000000000000048 /* v2.json in Resources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000047 /* v2.json */; };
 		8B040000000000000000004A /* v2.onnx in Resources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000049 /* v2.onnx */; };
 		8B040000000000000000004C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004B /* PrivacyInfo.xcprivacy */; };
@@ -46,6 +48,7 @@
 		8B0400000000000000000021 /* OnnxRecommender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnnxRecommender.swift; sourceTree = "<group>"; };
 		8B0400000000000000000023 /* WaitTimeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaitTimeService.swift; sourceTree = "<group>"; };
 		8B0400000000000000000025 /* GuestState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestState.swift; sourceTree = "<group>"; };
+		8B040000000000000000005F /* PlannerMapRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlannerMapRoute.swift; sourceTree = "<group>"; };
 		8B0400000000000000000027 /* ParkCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParkCatalog.swift; sourceTree = "<group>"; };
 		8B0400000000000000000029 /* Recommendation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recommendation.swift; sourceTree = "<group>"; };
 		8B040000000000000000002B /* WaitBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaitBoard.swift; sourceTree = "<group>"; };
@@ -59,6 +62,7 @@
 		8B0400000000000000000041 /* RidesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RidesView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000043 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000045 /* ParkData.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ParkData.json; sourceTree = "<group>"; };
+		8B040000000000000000005D /* WalkRoutes-7340550b-c14d-4def-80bb-acdb51d49a66.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = WalkRoutes-7340550b-c14d-4def-80bb-acdb51d49a66.json; sourceTree = "<group>"; };
 		8B0400000000000000000047 /* v2.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = v2.json; sourceTree = "<group>"; };
 		8B0400000000000000000049 /* v2.onnx */ = {isa = PBXFileReference; lastKnownFileType = text; path = v2.onnx; sourceTree = "<group>"; };
 		8B040000000000000000004B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -121,6 +125,7 @@
 			isa = PBXGroup;
 			children = (
 				8B0400000000000000000025 /* GuestState.swift */,
+				8B040000000000000000005F /* PlannerMapRoute.swift */,
 				8B0400000000000000000027 /* ParkCatalog.swift */,
 				8B0400000000000000000029 /* Recommendation.swift */,
 				8B040000000000000000002B /* WaitBoard.swift */,
@@ -177,6 +182,7 @@
 			isa = PBXGroup;
 			children = (
 				8B0400000000000000000045 /* ParkData.json */,
+				8B040000000000000000005D /* WalkRoutes-7340550b-c14d-4def-80bb-acdb51d49a66.json */,
 				8B0400000000000000000047 /* v2.json */,
 				8B0400000000000000000049 /* v2.onnx */,
 			);
@@ -249,6 +255,7 @@
 			files = (
 				8B0400000000000000000019 /* Assets.xcassets in Resources */,
 				8B0400000000000000000046 /* ParkData.json in Resources */,
+				8B040000000000000000005E /* WalkRoutes-7340550b-c14d-4def-80bb-acdb51d49a66.json in Resources */,
 				8B0400000000000000000048 /* v2.json in Resources */,
 				8B040000000000000000004A /* v2.onnx in Resources */,
 				8B040000000000000000004C /* PrivacyInfo.xcprivacy in Resources */,
@@ -271,6 +278,7 @@
 				8B0400000000000000000058 /* ForecastMapData.swift in Sources */,
 				8B040000000000000000004E /* FuzzyMatch.swift in Sources */,
 				8B0400000000000000000026 /* GuestState.swift in Sources */,
+				8B0400000000000000000060 /* PlannerMapRoute.swift in Sources */,
 				8B0400000000000000000028 /* ParkCatalog.swift in Sources */,
 				8B040000000000000000002A /* Recommendation.swift in Sources */,
 				8B040000000000000000002C /* WaitBoard.swift in Sources */,

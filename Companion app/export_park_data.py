@@ -9,6 +9,7 @@ Run from the OmniQueue repo root:
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from Park.companion.server.ride_map import (  # noqa: E402
     hub_display_name,
 )
 from Park.park_graph import get_park_graph  # noqa: E402
+from Park.pathways import PathwayNetwork, load_pathways  # noqa: E402
 from Park.training.features import (  # noqa: E402
     ENV_DYNAMIC_FEAT_DIM,
     FLAT_OBS_DIM,
@@ -34,6 +36,39 @@ from Park.training.features import (  # noqa: E402
 
 OUT = Path(__file__).resolve().parent / "OmniQueueCompanion" / "Resources" / "ParkData.json"
 WEIGHT_SLIDER_MAX = 250.0
+
+
+def export_walk_routes(network: PathwayNetwork, node_ids: list[int], park_id: str) -> None:
+    """Export shortest pedestrian legs with shared WGS84 vertices."""
+    meta = network.meta
+    lat_min, lat_max = meta["lat_min"], meta["lat_max"]
+    lon_min, lon_max = meta["lon_min"], meta["lon_max"]
+    lat_scale = 111_320 * meta["meters_to_display_scale"]
+    lon_scale = lat_scale * math.cos(math.radians((lat_min + lat_max) / 2))
+    offset_x = (meta["display_width"] - (lon_max - lon_min) * lon_scale) / 2
+    offset_y = (meta["display_height"] - (lat_max - lat_min) * lat_scale) / 2
+
+    vertices: dict[tuple[float, float], int] = {}
+
+    def vertex(x: float, y: float) -> int:
+        point = (
+            round(lat_max - (y - offset_y) / lat_scale, 7),
+            round(lon_min + (x - offset_x) / lon_scale, 7),
+        )
+        return vertices.setdefault(point, len(vertices))
+
+    stops = {node: vertex(*network.coords_for_routing_node(node)) for node in node_ids}
+    legs = {}
+    for index, start in enumerate(node_ids):
+        for end in node_ids[index + 1 :]:
+            path = network.near_shortest_variants(start, end, max_variants=1, slack=0)[0]
+            if path.node_path:
+                legs[f"{start}:{end}"] = [vertex(x, y) for x, y in path.polyline]
+
+    destination = OUT.with_name(f"WalkRoutes-{park_id}.json")
+    payload = {"vertices": list(vertices), "stops": stops, "legs": legs}
+    destination.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(f"wrote {destination} ({destination.stat().st_size} bytes)")
 
 
 def main() -> None:
@@ -117,6 +152,9 @@ def main() -> None:
     }
     OUT.write_text(json.dumps(payload), encoding="utf-8")
     print(f"wrote {OUT} ({OUT.stat().st_size} bytes)")
+    if (network := load_pathways()) is not None:
+        node_ids = sorted({entry["node_id"] for entry in hubs + rides})
+        export_walk_routes(network, node_ids, payload["park_entity_id"])
 
 
 if __name__ == "__main__":

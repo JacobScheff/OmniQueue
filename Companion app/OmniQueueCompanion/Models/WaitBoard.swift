@@ -8,6 +8,15 @@ struct RideWait: Identifiable, Equatable, Sendable {
     var status: String
     var open: Bool
     var entityId: String?
+
+    var standbyLabel: String {
+        reportedStandbyLabel ?? "No wait reported"
+    }
+
+    var reportedStandbyLabel: String? {
+        if status.uppercased() == "UNKNOWN" || (open && waitMin == nil) { return nil }
+        return WaitFormatting.label(wait: waitMin, open: open, status: status)
+    }
 }
 
 struct WaitBoard: Equatable, Sendable {

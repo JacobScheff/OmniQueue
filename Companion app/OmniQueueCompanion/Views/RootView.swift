@@ -7,19 +7,24 @@ struct RootView: View {
 
     @State private var selectedTab: Tab = .forecasts
     @State private var plannerSession: AppSession?
+    @State private var requestedRoutePark: String?
     @State private var plannerLoadFailed = false
     @AppStorage("omniqueue.companion.theme") private var appearance: AppAppearance = .system
     @AppStorage("omniqueue.companion.seenDisclaimer") private var hasSeenDisclaimer = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            ForecastsView(isVisible: selectedTab == .forecasts)
+            ForecastsView(isVisible: selectedTab == .forecasts, planner: plannerSession,
+                          requestedRoutePark: $requestedRoutePark)
                 .tabItem { Label("Forecasts", systemImage: "chart.line.uptrend.xyaxis") }
                 .tag(Tab.forecasts)
 
             NavigationStack {
                 if let plannerSession {
-                    PlanView()
+                    PlanView {
+                        requestedRoutePark = plannerSession.catalog.parkEntityId
+                        selectedTab = .forecasts
+                    }
                         .environment(plannerSession)
                 } else {
                     plannerPlaceholder(title: "Planner")

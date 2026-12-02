@@ -5,7 +5,25 @@ import UIKit
 
 struct ForecastsView: View {
     let isVisible: Bool
+    let planner: AppSession?
+    @Binding var requestedRoutePark: String?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .subheadline) private var stopCardWidth = 140.0
+    private let routeBlue = Color(red: 0.16, green: 0.60, blue: 1)
+    fileprivate static let routeStroke = StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
+
+    private enum RouteSheet: Identifiable {
+        case overview
+        case stop(RouteStop)
+
+        var id: Int {
+            switch self {
+            case .overview: return -1
+            case .stop(let stop): return stop.slot
+            }
+        }
+    }
 
     private struct RideSelection: Identifiable {
         let park: ForecastPark
@@ -40,8 +58,20 @@ struct ForecastsView: View {
     @State private var expandedRide: RideSelection?
     @State private var showsRides = false
     @State private var query = ""
+    @State private var routePark: String?
+    @State private var walkRoutes: ParkWalkRoutes?
+    @State private var previewRouteSheet: RouteSheet?
+    @State private var expandedRouteSheet: RouteSheet?
 
     private var focus: ForecastPark? { store.parks.first { $0.id == focusedParkID } ?? store.parks.first }
+    private var requestedPark: ForecastPark? { store.parks.first { $0.entityID == requestedRoutePark } }
+    private var showingRoute: Bool { routePark != nil && routePark == focus?.entityID }
+    private var mapRoute: PlannerMapRoute? {
+        guard showingRoute, let planner, let walkRoutes, planner.hasLiveWaits,
+              let stops = planner.recommendation?.route else { return nil }
+        return PlannerMapRoute(geometry: walkRoutes, catalog: planner.catalog,
+                               start: planner.catalog.location(for: planner.state.location), route: stops)
+    }
     private var focusedData: ForecastMapData? { focus.flatMap { store.data[$0.id] } }
     private var ticks: [Int] { focusedData?.day?.timeline ?? [] }
     private var nowTick: Int { Int(now.timeIntervalSince1970) / 300 * 300 }
@@ -68,7 +98,11 @@ struct ForecastsView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             parkHeader(focus)
                             mapPreview(focus)
-                            waitsPanel(focus)
+                            if showingRoute {
+                                routePanel(expanded: false)
+                            } else {
+                                waitsPanel(focus)
+                            }
                             Link("Wait data from ThemeParks.wiki", destination: AppLinks.themeParksWiki)
                                 .font(.footnote)
                         }
@@ -99,6 +133,7 @@ struct ForecastsView: View {
                 }
             }
             .sheet(item: $previewRide) { ride in detailSheet(ride) { previewRide = nil } }
+            .sheet(item: $previewRouteSheet) { selection in routeSheet(selection) }
             .sheet(isPresented: $showsRides, onDismiss: { query = "" }) {
                 if let focus { attractions(focus) }
             }
@@ -107,6 +142,15 @@ struct ForecastsView: View {
             }
         }
         .task { await initialize() }
+        .onChange(of: requestedPark, initial: true) { _, park in
+            guard let park else { return }
+            requestedRoutePark = nil
+            if focus?.entityID != park.entityID { jump(to: park) }
+            showRoute(for: park)
+        }
+        .onChange(of: mapRoute?.routeNodes) { _, nodes in
+            if nodes != nil { fitRouteUnlessPanned() }
+        }
         .task(id: visibleParks.map(\.id)) { await store.load(visibleParks.map(\.id)) }
         .task(id: playing) { await play() }
         .task {
@@ -176,7 +220,7 @@ struct ForecastsView: View {
             .buttonStyle(.plain)
             .foregroundStyle(Color.accentColor)
             .accessibilityLabel(refreshing ? "Refreshing waits" : "Refresh waits")
-            .disabled(refreshing)
+            .disabled(refreshing || (showingRoute && planner?.busy == true))
         }
     }
 
@@ -214,6 +258,7 @@ struct ForecastsView: View {
         if let park = focus {
             let expanded = map(park, expanded: true, camera: $expandedCamera)
                 .sheet(item: $expandedRide) { ride in detailSheet(ride) { expandedRide = nil } }
+                .sheet(item: $expandedRouteSheet) { selection in routeSheet(selection) }
             if #available(iOS 18.0, *) {
                 expanded.navigationTransition(.zoom(sourceID: "park-map", in: mapTransition))
             } else {
@@ -230,8 +275,18 @@ struct ForecastsView: View {
         // Constrain MapKit to the card's actual size. Its intrinsic width can
         // otherwise extend under the rounded clipping and cut off attribution.
         return GeometryReader { geometry in
-            mapTiles(pins, expanded: expanded, camera: camera)
-                .frame(width: geometry.size.width, height: geometry.size.height)
+            MapReader { proxy in
+                mapTiles(pins, expanded: expanded, camera: camera)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .overlay {
+                        if let mapRoute, isVisible, mapExpanded == expanded,
+                           scenePhase == .active, !reduceMotion {
+                            RouteDirectionLights(route: mapRoute, proxy: proxy)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }
         }
         .overlay(alignment: .top) {
             HStack(spacing: 8) {
@@ -241,6 +296,23 @@ struct ForecastsView: View {
                 locationMenu(park)
                 if expanded { jumpMenu(overMap: true) }
                 Spacer(minLength: 4)
+                if planner?.catalog.parkEntityId == park.entityID {
+                    Button {
+                        if showingRoute { routePark = nil }
+                        else { showRoute(for: park) }
+                    } label: {
+                        Label("Route", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(height: 44)
+                            .foregroundStyle(showingRoute ? Color.white : Color.primary)
+                            .background {
+                                if showingRoute { Capsule().fill(Color(red: 0.13, green: 0.25, blue: 0.46)) }
+                                else { Capsule().fill(.regularMaterial) }
+                            }
+                    }
+                    .accessibilityLabel(showingRoute ? "Hide planner route" : "Show planner route")
+                }
                 Button {
                     if expanded {
                         restorePreviewCamera()
@@ -258,29 +330,63 @@ struct ForecastsView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if expanded {
-                timelineCard(park, compact: true)
-                    .frame(maxWidth: 440)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
+                Group {
+                    if showingRoute { routePanel(expanded: true) }
+                    else { timelineCard(park, compact: true) }
+                }
+                .frame(maxWidth: 440)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
             }
         }
     }
 
     private func expandMap(_ park: ForecastPark) {
         guard !mapExpanded else { return }
-        expandedCamera = .camera(lastCamera ?? defaultCamera(park))
+        if let mapRoute, !previewCamera.positionedByUser {
+            expandedCamera = .rect(mapRoute.bounds)
+        } else {
+            expandedCamera = .camera(lastCamera ?? defaultCamera(park))
+        }
         mapExpanded = true
     }
 
     private func mapTiles(_ pins: [ParkPins], expanded: Bool, camera: Binding<MapCameraPosition>) -> some View {
-        Map(position: camera, interactionModes: .all) {
+        let itinerary = mapRoute
+        return Map(position: camera, interactionModes: .all) {
+            if let itinerary {
+                ForEach(itinerary.legs) { leg in
+                    MapPolyline(coordinates: leg.coordinates)
+                        .stroke(Color(red: 0.06, green: 0.11, blue: 0.22),
+                                style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
+                        .mapOverlayLevel(level: .aboveLabels)
+                }
+                ForEach(itinerary.legs) { leg in
+                    MapPolyline(coordinates: leg.coordinates)
+                        .stroke(routeBlue, style: Self.routeStroke)
+                        .mapOverlayLevel(level: .aboveLabels)
+                }
+                Annotation("Starting point", coordinate: itinerary.origin, anchor: .top) {
+                    Image(systemName: "location.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white, Color(red: 0.13, green: 0.25, blue: 0.46))
+                        .padding(3)
+                        .accessibilityLabel("Starting point")
+                }
+                .annotationTitles(.hidden)
+                ForEach(itinerary.pins) { pin in
+                    Annotation("", coordinate: pin.coordinate, anchor: .center) {
+                        routePin(pin, expanded: expanded)
+                    }
+                }
+            }
             if location.authorized, let fix = location.fix {
                 Annotation("Your location", coordinate: fix.coordinate) {
                     ForecastLocationMarker(location: location)
                 }
                 .annotationTitles(.hidden)
             }
-            ForEach(pins) { group in
+            ForEach(pins.filter { !showingRoute || $0.park.entityID != routePark }) { group in
                 if showsParkSummaries || group.rides.isEmpty {
                     Annotation(group.park.name, coordinate: coordinate(group.park)) {
                         Button { jump(to: group.park) } label: { parkPin(group) }
@@ -318,6 +424,195 @@ struct ForecastsView: View {
             if mapExpanded == expanded { cameraChanged(context) }
         }
         .accessibilityLabel("Park wait map")
+    }
+
+    private func showRoute(for park: ForecastPark) {
+        guard let planner, planner.catalog.parkEntityId == park.entityID else { return }
+        routePark = park.entityID
+        walkRoutes = ParkWalkRoutes.load(parkID: park.entityID)
+        jumpToLive()
+        planner.boot()
+        fitRouteUnlessPanned()
+    }
+
+    private func fitRouteUnlessPanned() {
+        let camera = mapExpanded ? expandedCamera : previewCamera
+        if !camera.positionedByUser { fitRoute() }
+    }
+
+    private func fitRoute() {
+        guard let mapRoute else { return }
+        if mapExpanded { expandedCamera = .rect(mapRoute.bounds) }
+        else { previewCamera = .rect(mapRoute.bounds) }
+    }
+
+    private func selectRouteSheet(_ sheet: RouteSheet, expanded: Bool) {
+        if expanded { expandedRouteSheet = sheet }
+        else { previewRouteSheet = sheet }
+    }
+
+    @ViewBuilder
+    private func routePin(_ pin: PlannerMapRoute.Pin, expanded: Bool) -> some View {
+        let stop = pin.stops[0]
+        let wait = stop.isRide ? planner?.board.wait(for: stop.actionId) : nil
+        let isNext = stop.slot == 0
+        let label = "\(stop.label)\(wait.map { ", \($0.standbyLabel)" } ?? "")"
+        let badge = VStack(spacing: 1) {
+            Text(pin.numbers).font(.subheadline.bold().monospacedDigit())
+            if let reading = wait?.reportedStandbyLabel {
+                Text(reading).font(.caption2.weight(.semibold).monospacedDigit())
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .frame(minWidth: 30, minHeight: 30)
+        .foregroundStyle(Color(red: 0.06, green: 0.11, blue: 0.22))
+        .background(isNext ? Color(red: 0.63, green: 0.83, blue: 1) : .white,
+                    in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(routeBlue, lineWidth: 2) }
+        .shadow(color: .black.opacity(0.45), radius: 3, y: 2)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        if pin.stops.count > 1 {
+            Menu {
+                ForEach(pin.stops) { stop in
+                    Button("Stop \(stop.slot + 1)") { selectRouteSheet(.stop(stop), expanded: expanded) }
+                }
+            } label: { badge }
+            .accessibilityLabel("Stops \(pin.numbers), \(label)")
+        } else {
+            Button { selectRouteSheet(.stop(stop), expanded: expanded) } label: { badge }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop \(stop.slot + 1), \(label)")
+                .accessibilityHint("Opens alternatives for this stop")
+                .accessibilityIdentifier("map-route-stop-\(stop.slot)")
+        }
+    }
+
+    @ViewBuilder
+    private func routePanel(expanded: Bool) -> some View {
+        if let planner {
+            VStack(alignment: .leading, spacing: 8) {
+                if let stops = planner.recommendation?.route, !stops.isEmpty, planner.hasLiveWaits {
+                    HStack {
+                        Text(planner.board.error == nil ? "Live standby waits" : "Last reported waits")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if expanded {
+                            Button {
+                                Task { await refresh() }
+                            } label: {
+                                if planner.isRefreshingWaits {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                            }
+                            .accessibilityLabel("Refresh live waits")
+                            .disabled(planner.busy)
+                        }
+                    }
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(stops) { stop in routeStopCard(stop, planner: planner, expanded: expanded) }
+                        }
+                    }
+                } else if planner.busy {
+                    ProgressView("Building your route")
+                } else {
+                    Text(planner.hasLiveWaits ? "No route available" : "Live waits unavailable").font(.headline)
+                    if !planner.hasLiveWaits {
+                        Text(planner.waitBoardSummary).font(.footnote).foregroundStyle(.secondary)
+                        Button("Retry live waits", systemImage: "arrow.clockwise") {
+                            Task { await refresh() }
+                        }
+                    }
+                }
+                if let message = planner.errorMessage {
+                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                }
+                if walkRoutes == nil {
+                    Text("Walking paths are unavailable for this park.").font(.footnote).foregroundStyle(.secondary)
+                }
+                if planner.hasLiveWaits, planner.recommendation != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { routeActions(expanded: expanded) }
+                        VStack(alignment: .leading) { routeActions(expanded: expanded) }
+                    }
+                    if mapRoute?.legs.isEmpty == false {
+                        Link("Walkways © OpenStreetMap contributors", destination: AppLinks.openStreetMapCopyright)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(.regularMaterial, in: .rect(cornerRadius: 18))
+        }
+    }
+
+    private func routeStopCard(_ stop: RouteStop, planner: AppSession, expanded: Bool) -> some View {
+        Button { selectRouteSheet(.stop(stop), expanded: expanded) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Text(stop.slot == 0 ? "1 · Next stop" : "Stop \(stop.slot + 1)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 2)
+                    Image(systemName: planner.forcedPick?.slot == stop.slot ? "pin.fill" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Pinned")
+                        .accessibilityHidden(planner.forcedPick?.slot != stop.slot)
+                }
+                Text(stop.label)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                if stop.isRide {
+                    RouteStandbyWait(wait: planner.board.wait(for: stop.actionId))
+                        .font(.caption.weight(.medium))
+                } else {
+                    Text(" ").font(.caption.weight(.medium)).accessibilityHidden(true)
+                }
+            }
+            .frame(width: stopCardWidth, alignment: .leading)
+            .padding(9)
+            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
+            .overlay {
+                if stop.slot == 0 {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(routeBlue, lineWidth: 1.5)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens alternatives for this stop")
+        .accessibilityIdentifier("route-card-\(stop.slot)")
+    }
+
+    @ViewBuilder
+    private func routeActions(expanded: Bool) -> some View {
+        Button("Edit stops", systemImage: "list.number") { selectRouteSheet(.overview, expanded: expanded) }
+            .buttonStyle(.borderedProminent)
+        if mapRoute != nil {
+            Button("Fit route", systemImage: "scope", action: fitRoute)
+                .buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    private func routeSheet(_ selection: RouteSheet) -> some View {
+        if let planner {
+            switch selection {
+            case .overview:
+                RouteOverview(planner: planner)
+            case .stop(let stop):
+                NavigationStack { RouteAlternatives(session: planner, stop: stop) }
+            }
+        }
     }
 
     private func parkPin(_ group: ParkPins) -> some View {
@@ -558,8 +853,13 @@ struct ForecastsView: View {
 
     private func refresh() async {
         guard !refreshing else { return }
+        if showingRoute, planner?.busy == true { return }
         refreshing = true
         defer { refreshing = false }
+        if showingRoute, let planner {
+            await planner.refreshWaits(force: true)
+            return
+        }
         async let minimum: Void? = try? Task.sleep(for: .milliseconds(400))
         await store.load(visibleParks.map(\.id), force: true)
         _ = await minimum
@@ -593,6 +893,7 @@ struct ForecastsView: View {
 
     private func jump(to park: ForecastPark) {
         if focusedParkID != park.id { playing = false }
+        if routePark != park.entityID { routePark = nil }
         focusedParkID = park.id
         viewport = nil
         showsParkSummaries = false
@@ -606,7 +907,7 @@ struct ForecastsView: View {
         lastCamera = context.camera
         viewport = context.region
         showsParkSummaries = context.camera.distance > 22_000
-        guard !showsParkSummaries else { return }
+        guard !showsParkSummaries, !showingRoute else { return }
         let center = context.camera.centerCoordinate
         let origin = MKMapPoint(center)
         if let nearest = store.parks.min(by: { MKMapPoint(coordinate($0)).distance(to: origin) < MKMapPoint(coordinate($1)).distance(to: origin) }),
@@ -618,7 +919,11 @@ struct ForecastsView: View {
 
     private func restorePreviewCamera() {
         guard let park = focus else { return }
-        previewCamera = .camera(lastCamera ?? defaultCamera(park))
+        if let mapRoute, !expandedCamera.positionedByUser {
+            previewCamera = .rect(mapRoute.bounds)
+        } else {
+            previewCamera = .camera(lastCamera ?? defaultCamera(park))
+        }
     }
 
     private func centerMap(on fix: CLLocation) {
@@ -654,6 +959,81 @@ struct ForecastsView: View {
         let dayKey = focusedData?.day?.date
         let date = dayKey.flatMap { format.date(from: $0) } ?? now
         return "Today · \(date.formatted(style))"
+    }
+}
+
+private struct RouteDirectionLights: View {
+    private let trace: RouteDistanceTrace
+    private let markers: [CLLocationCoordinate2D]
+    private let proxy: MapProxy
+    @State private var startedAt = Date()
+
+    init(route: PlannerMapRoute, proxy: MapProxy) {
+        trace = RouteDistanceTrace(paths: route.legs.map(\.coordinates))
+        markers = [route.origin] + route.pins.map(\.coordinate)
+        self.proxy = proxy
+    }
+
+    private static let pulseGradient = Gradient(stops: [
+        .init(color: .white.opacity(0), location: 0),
+        .init(color: .white.opacity(0.08), location: 0.14),
+        .init(color: .white.opacity(0.36), location: 0.3),
+        .init(color: .white.opacity(0.58), location: 0.5),
+        .init(color: .white.opacity(0.36), location: 0.7),
+        .init(color: .white.opacity(0.08), location: 0.86),
+        .init(color: .white.opacity(0), location: 1)
+    ])
+
+    var body: some View {
+        if trace.length > 0 {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
+                Canvas { context, _ in
+                    let count = min(7, max(2, Int((trace.length / 150).rounded())))
+                    let spacing = trace.length / Double(count)
+                    let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
+                    let phase = (elapsed / 7).truncatingRemainder(dividingBy: 1)
+                    let halfLength = spacing * 0.14
+                    for marker in markers {
+                        if let point = proxy.convert(marker, to: .local) {
+                            let badge = CGRect(x: point.x - 22, y: point.y - 20, width: 44, height: 40)
+                            context.clip(to: Path(roundedRect: badge, cornerRadius: 10), options: .inverse)
+                        }
+                    }
+
+                    for light in -1..<count {
+                        let center = (Double(light) + phase) * spacing
+                        context.drawLayer { layer in
+                            // Overlapping round joins should retain the gradient's
+                            // opacity instead of adding bright spots at vertices.
+                            layer.blendMode = .copy
+                            drawPulse(from: center - halfLength, to: center + halfLength, in: layer)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func drawPulse(from lower: Double, to upper: Double, in context: GraphicsContext) {
+        for segment in trace.segments where segment.endDistance > lower && segment.startDistance < upper {
+            guard let start = proxy.convert(segment.start, to: .local),
+                  let end = proxy.convert(segment.end, to: .local), start != end else { continue }
+            let length = segment.endDistance - segment.startDistance
+            func point(at distance: Double) -> CGPoint {
+                let progress = (distance - segment.startDistance) / length
+                return CGPoint(x: start.x + (end.x - start.x) * progress,
+                               y: start.y + (end.y - start.y) * progress)
+            }
+
+            // Only draw the portion beneath the pulse. Adjacent portions share
+            // the same gradient phase even when the route changes direction.
+            let path = Path { path in
+                path.move(to: point(at: max(lower, segment.startDistance)))
+                path.addLine(to: point(at: min(upper, segment.endDistance)))
+            }
+            context.stroke(path, with: .linearGradient(Self.pulseGradient, startPoint: point(at: lower),
+                                                       endPoint: point(at: upper)), style: ForecastsView.routeStroke)
+        }
     }
 }
 

@@ -6,9 +6,11 @@ Switch to **Planner** for the Disneyland itinerary. The bundled v2 ONNX route mo
 
 The forecast service must include the current `legal_starts` logic: seasonal attractions absent from today’s collector catalog use the model’s existing UNKNOWN slots instead of blocking the entire park’s forecasts. Deploy the updated service as well as rebuilding the iOS app for the Universal forecast fix.
 
+On the Disneyland map, tap **Route** to see your itinerary, or open it from Planner with **Show route on map**. The blue line connects your starting point and all stops. Short, evenly spaced gradients travel along the line in walking order and stay off when Reduce Motion is enabled. Numbered pins show the reported standby waits, and the scrollable itinerary below the map shows ride names and waits in order. Tap a pin or ride card, or use **Edit stops** to choose an alternative and update the route. Use **Fit route** to bring all stops back into view. The route uses the live planner and OpenStreetMap walkway data. Apple Maps 3D imagery remains available in both the compact and full-screen map.
+
 ### Future forecast-based planner
 
-The [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` is the reference for planning routes from time-varying forecasts. When replacing the ONNX planner, use the selected park’s forecast and match its attraction IDs to that park’s walk data. Keep park-specific preferences and visit history scoped to the park so adding new parks preserves existing Disneyland plans. The Planner tab is the entry point for that migration, and Forecasts already runs independently of the planner session.
+The [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` is the reference for planning routes from time-varying forecasts. When replacing the ONNX planner, use the selected park’s forecast and match its attraction IDs to that park’s walk data. Keep park-specific preferences and visit history scoped to the park so adding new parks preserves existing Disneyland plans. The map matches the planner catalog to the selected park by entity ID and looks for a bundled `WalkRoutes-<park entity ID>.json` using that catalog’s routing node IDs.
 
 ### Build
 
@@ -26,7 +28,7 @@ xcodebuild -project OmniQueueCompanion.xcodeproj -scheme OmniQueueCompanion \
 
 See the [forecast service setup](../Wait%20Time%20Predictions/README.md#ios-forecast-service) to deploy, publish a model, and seed history before testing Forecasts.
 
-After ride or walk-graph changes, regenerate `OmniQueueCompanion/Resources/ParkData.json` from the repo root:
+After ride or walk-graph changes, regenerate the bundled park catalog and walking paths from the repo root:
 
 ```bash
 python3 "Companion app/export_park_data.py"

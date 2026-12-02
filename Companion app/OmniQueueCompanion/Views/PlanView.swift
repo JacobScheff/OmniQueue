@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PlanView: View {
+    let showRouteMap: () -> Void
     @Environment(AppSession.self) private var session
     @State private var focusedStop: RouteStop?
     @State private var pickingLocation = false
@@ -9,6 +10,11 @@ struct PlanView: View {
     var body: some View {
         VisitPage {
             nextStopCard
+            Button(action: showRouteMap) {
+                Label("Show route on map", systemImage: "map")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
             if session.hasLiveWaits, let route = session.recommendation?.route, route.count > 1 {
                 VisitSection(title: "Later on your route") {
                     ForEach(route.dropFirst()) { stop in
@@ -241,11 +247,12 @@ struct PlannerVisitSettings: View {
     }
 }
 
-private struct RouteAlternatives: View {
+struct RouteAlternatives: View {
     let session: AppSession
     @Environment(\.dismiss) private var dismiss
     @State private var showAll = false
     let stop: RouteStop
+    var onEdit: (() -> Void)? = nil
 
     private var alternatives: [DistRow] {
         guard let scores = session.recommendation?.distributionsBySlot, scores.indices.contains(stop.slot) else {
@@ -277,14 +284,14 @@ private struct RouteAlternatives: View {
             if session.forcedPick?.slot == stop.slot {
                 Button("Clear Pinned Stop", systemImage: "pin.slash") {
                     session.clearForce()
-                    dismiss()
+                    finishEdit()
                 }
             }
             Section("Choose an Alternative") {
                 ForEach(alternatives) { row in
                     Button {
                         session.setForce(ForcedPick(slot: stop.slot, actionId: row.actionId))
-                        dismiss()
+                        finishEdit()
                     } label: {
                         LabeledContent(row.label) {
                             if row.isRide {
@@ -301,6 +308,56 @@ private struct RouteAlternatives: View {
         .navigationTitle(stop.label)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    }
+
+    private func finishEdit() {
+        if let onEdit { onEdit() }
+        else { dismiss() }
+    }
+}
+
+struct RouteOverview: View {
+    let planner: AppSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Label(planner.locationName, systemImage: "location.circle")
+                    .accessibilityLabel("Starting from \(planner.locationName)")
+                ForEach(planner.recommendation?.route ?? []) { stop in
+                    NavigationLink {
+                        RouteAlternatives(session: planner, stop: stop, onEdit: { dismiss() })
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(stop.slot + 1). \(stop.label)")
+                                if stop.isRide {
+                                    RouteStandbyWait(wait: planner.board.wait(for: stop.actionId))
+                                        .font(.subheadline)
+                                }
+                            }
+                            if planner.forcedPick?.slot == stop.slot {
+                                Image(systemName: "pin.fill").accessibilityLabel("Pinned")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Itinerary")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+struct RouteStandbyWait: View {
+    let wait: RideWait?
+
+    var body: some View {
+        Label(wait?.standbyLabel ?? "No wait reported", systemImage: "clock")
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
     }
 }
 
