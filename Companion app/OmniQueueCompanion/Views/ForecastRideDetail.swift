@@ -253,7 +253,8 @@ struct WaitBadge: View {
         switch reading.status {
         case "CLOSED": "xmark"
         case "REFURBISHMENT": "wrench"
-        default: "pause.fill"
+        case "DOWN": "pause.fill"
+        default: "questionmark"
         }
     }
 }
