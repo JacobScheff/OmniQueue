@@ -318,6 +318,7 @@ struct ForecastsView: View {
             }
             .sheet(isPresented: $showsSettings) {
                 SettingsView(appearance: $appearance, planner: focus.flatMap { planner(for: $0) })
+                    .preferredColorScheme(appearance.colorScheme ?? colorScheme)
             }
             .sheet(item: $previewRouteEditor) { routeEditor($0) }
             .sheet(item: $attractionsPark, onDismiss: { query = "" }) { attractions($0) }
