@@ -19,19 +19,19 @@ struct SettingsView: View {
                 }
                 if let planner {
                     Section {
-                        Button("Clear live planner data", systemImage: "trash", role: .destructive) {
+                        Button("Reset saved Disneyland defaults", systemImage: "trash", role: .destructive) {
                             confirmClearData = true
                         }
                     } header: {
-                        Text("Disneyland live planner")
+                        Text("Disneyland route defaults")
                     } footer: {
-                        Text("Live planner preferences and visit history are stored on this device.")
+                        Text("Saved preferences and visit history are used as defaults for Disneyland routes.")
                     }
-                    .confirmationDialog("Clear Disneyland live planner data?", isPresented: $confirmClearData,
+                    .confirmationDialog("Reset saved Disneyland defaults?", isPresented: $confirmClearData,
                                         titleVisibility: .visible) {
-                        Button("Clear Data", role: .destructive) { planner.reset() }
+                        Button("Reset Defaults", role: .destructive) { planner.reset() }
                     } message: {
-                        Text("Clears the live planner’s saved location, visit hours, priorities, must-dos, and ride history.")
+                        Text("Resets the saved location, visit hours, priorities, must-dos, and ride history used as defaults for Disneyland routes.")
                     }
                 }
                 Section {

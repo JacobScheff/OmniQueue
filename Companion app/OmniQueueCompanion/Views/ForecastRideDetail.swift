@@ -250,21 +250,3 @@ struct WaitBadge: View {
         }
     }
 }
-
-struct WaitScale: View {
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach([5, 30, 60, 120], id: \.self) { minutes in
-                HStack(spacing: 3) {
-                    Circle().fill(WaitPalette.color(minutes)).frame(width: 6, height: 6)
-                    Text("\(minutes)\(minutes == 120 ? "+" : "")")
-                }
-            }
-            Text("min")
-        }
-        .font(.caption2.monospacedDigit())
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Wait color scale: short waits in green, long waits in red, 120 minutes or more in purple")
-    }
-}
