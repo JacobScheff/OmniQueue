@@ -352,7 +352,7 @@ struct ForecastsView: View {
         // otherwise extend under the rounded clipping and cut off attribution.
         return GeometryReader { geometry in
             MapReader { proxy in
-                mapTiles(pins, expanded: expanded, camera: camera, proxy: proxy)
+                mapTiles(park, pins: pins, expanded: expanded, camera: camera, proxy: proxy)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .overlay {
                         if let mapRoute, isVisible, mapExpanded == expanded,
@@ -430,7 +430,8 @@ struct ForecastsView: View {
         mapExpanded = true
     }
 
-    private func mapTiles(_ pins: [ParkPins], expanded: Bool, camera: Binding<MapCameraPosition>, proxy: MapProxy) -> some View {
+    private func mapTiles(_ park: ForecastPark, pins: [ParkPins], expanded: Bool,
+                          camera: Binding<MapCameraPosition>, proxy: MapProxy) -> some View {
         let itinerary = mapRoute
         let scheduledRideIDs = Set(itinerary?.stops.compactMap(\.rideID) ?? [])
         let titleIDs = routeTitleIDs(itinerary?.pins ?? [], proxy: proxy)
@@ -458,7 +459,7 @@ struct ForecastsView: View {
                 if !showsParkSummaries {
                     ForEach(itinerary.pins) { pin in
                         Annotation(pin.stop.label, coordinate: pin.coordinate) {
-                            routeRideMarker(pin.stop)
+                            routeRideMarker(pin.stop, park: park, expanded: expanded)
                         }
                         .annotationTitles(titleIDs.contains(pin.id) ? .visible : .hidden)
                     }
@@ -482,10 +483,7 @@ struct ForecastsView: View {
                            let point = ride.coordinate, let reading = snapshot.readings[ride.id], reading.isComparable {
                             Annotation(ride.name, coordinate: CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)) {
                                 Button {
-                                    playing = false
-                                    let selection = RideSelection(park: group.park, ride: ride)
-                                    if expanded { expandedRide = selection }
-                                    else { previewRide = selection }
+                                    showRideForecast(ride, park: group.park, expanded: expanded)
                                 } label: {
                                     WaitBadge(reading: reading, source: snapshot.source, compact: true)
                                         .frame(minHeight: 44)
@@ -626,9 +624,18 @@ struct ForecastsView: View {
         else { previewCamera = .camera(camera) }
     }
 
-    private func routeRideMarker(_ stop: PlannerMapRoute.Stop) -> some View {
+    private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark, expanded: Bool) -> some View {
         let isSelected = stop.slot == highlightedRouteSlot
-        return Button { selectRouteStop(stop) } label: {
+        let detailRideID = isSelected ? stop.rideID : nil
+        return Button {
+            if let rideID = detailRideID {
+                let ride = store.data[park.id]?.rides.first { $0.id == rideID }
+                    ?? ForecastRide(id: rideID, name: stop.label, coordinate: nil)
+                showRideForecast(ride, park: park, expanded: expanded)
+            } else {
+                selectRouteStop(stop)
+            }
+        } label: {
             HStack(spacing: 3) {
                 Text(String(stop.slot + 1))
                     .font(.caption2.weight(.semibold).monospacedDigit())
@@ -658,7 +665,7 @@ struct ForecastsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Stop \(stop.slot + 1), \(stop.label)\(stop.reading.map { ", forecast " + $0.label } ?? "")")
-        .accessibilityHint("Selects this stop in the route")
+        .accessibilityHint(detailRideID == nil ? "Highlights this stop in the route" : "Opens this ride’s forecast")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("map-route-stop-\(stop.slot)")
     }
@@ -1086,6 +1093,13 @@ struct ForecastsView: View {
     private func detail(_ selection: RideSelection) -> some View {
         ForecastRideDetail(ride: selection.ride, park: selection.park, data: store.data[selection.park.id],
                            selectedTime: selectedTime, now: nowTick)
+    }
+
+    private func showRideForecast(_ ride: ForecastRide, park: ForecastPark, expanded: Bool) {
+        playing = false
+        let selection = RideSelection(park: park, ride: ride)
+        if expanded { expandedRide = selection }
+        else { previewRide = selection }
     }
 
     private func detailSheet(_ selection: RideSelection, dismiss: @escaping () -> Void) -> some View {
