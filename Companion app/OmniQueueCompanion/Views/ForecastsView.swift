@@ -1222,27 +1222,31 @@ struct ForecastsView: View {
         let tint: Color = isForecast ? .indigo : .accentColor
         let operatingHours = timelineData?.day?.operatingHours ?? []
         let shape = RoundedRectangle(cornerRadius: 18)
+        let liveButton = Button { jumpToLive() } label: {
+            if compact || inspecting { Image(systemName: "dot.radiowaves.left.and.right") }
+            else { Label("Now", systemImage: "dot.radiowaves.left.and.right") }
+        }
+        .font(.caption.weight(.semibold))
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Jump to live waits")
         let card = VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .center, spacing: 10) {
-                let time = park.clock(highlightedTime)
-                Text(time)
-                    .font(.system(compact ? .title3 : .title2, design: .rounded).weight(.semibold).monospacedDigit())
-                    .accessibilityLabel("Park time, \(time)")
-                Spacer(minLength: 0)
-                if !inspecting {
-                    Text(timelineLabel)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(compact ? Color.primary : tint)
-                        .multilineTextAlignment(.trailing)
-                }
-                if selectedTime != nil {
-                    Button { jumpToLive() } label: {
-                        if compact || inspecting { Image(systemName: "dot.radiowaves.left.and.right") }
-                        else { Label("Now", systemImage: "dot.radiowaves.left.and.right") }
+            ZStack {
+                // Reserve the button’s height while keeping the live-time label flush to the edge.
+                liveButton.hidden()
+                HStack(alignment: .center, spacing: 10) {
+                    let time = park.clock(highlightedTime)
+                    Text(time)
+                        .font(.system(compact ? .title3 : .title2, design: .rounded).weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .accessibilityLabel("Park time, \(time)")
+                    Spacer(minLength: 0)
+                    if !inspecting {
+                        Text(timelineLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(compact ? Color.primary : tint)
+                            .lineLimit(1)
                     }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Jump to live waits")
+                    if selectedTime != nil { liveButton }
                 }
             }
             if ticks.count > 1 {
