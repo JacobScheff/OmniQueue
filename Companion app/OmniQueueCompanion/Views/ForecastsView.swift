@@ -666,7 +666,7 @@ struct ForecastsView: View {
                 if showsParkSummaries || (group.rides.isEmpty && group.park.entityID != routePark) {
                     Annotation(group.park.name, coordinate: coordinate(group.park)) {
                         Button { jump(to: group.park) } label: { parkPin(group) }
-                            .buttonStyle(.plain)
+                            .buttonStyle(MapAnnotationTapStyle())
                     }
                 } else if let snapshot = group.snapshot {
                     ForEach(group.rides) { ride in
@@ -679,7 +679,7 @@ struct ForecastsView: View {
                                     WaitBadge(reading: reading, source: snapshot.source, compact: true)
                                         .frame(minHeight: 44)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(MapAnnotationTapStyle())
                                 .accessibilityLabel("\(ride.name), \(reading.label), \(snapshot.source.rawValue)")
                             }
                         }
@@ -875,7 +875,7 @@ struct ForecastsView: View {
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MapAnnotationTapStyle())
         .accessibilityLabel("Stop \(stop.slot + 1), \(stop.label)\(stop.reading.map { ", forecast " + $0.label } ?? "")")
         .accessibilityHint(stop.rideID != nil && (isSelected || forecastRide != nil)
                            ? "Opens this ride’s forecast" : "Highlights and centers this stop on the map")
@@ -1271,7 +1271,7 @@ struct ForecastsView: View {
             let glassScheme: ColorScheme = aerial ? .dark : colorScheme
             card
                 .shadow(color: (glassScheme == .dark ? Color.black : .white).opacity(0.65), radius: 1.5, y: 1)
-                .glassEffect(.clear, in: shape)
+                .glassEffect(.regular, in: shape)
                 .environment(\.colorScheme, glassScheme)
         } else {
             card
@@ -1741,6 +1741,16 @@ private struct ForecastLocationMarker: View {
     }
 }
 
+private struct MapAnnotationTapStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { configuration.trigger() })
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { configuration.trigger() }
+    }
+}
+
 private struct ForecastMapTapObserver: UIViewRepresentable {
     let onTap: (() -> Void)?
 
@@ -1755,18 +1765,13 @@ private struct ForecastMapTapObserver: UIViewRepresentable {
         private var dismissOnTap: (() -> Void)?
         private weak var observedWindow: UIWindow?
         private lazy var singleTap = UITapGestureRecognizer(target: self, action: #selector(didTap))
-        private let doubleTap = UITapGestureRecognizer()
 
         init() {
             super.init(frame: .zero)
             isUserInteractionEnabled = false
-            doubleTap.numberOfTapsRequired = 2
-            singleTap.require(toFail: doubleTap)
-            for recognizer in [singleTap, doubleTap] {
-                recognizer.delegate = self
-                recognizer.cancelsTouchesInView = false
-                recognizer.delaysTouchesEnded = false
-            }
+            singleTap.delegate = self
+            singleTap.cancelsTouchesInView = false
+            singleTap.delaysTouchesEnded = false
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1775,10 +1780,8 @@ private struct ForecastMapTapObserver: UIViewRepresentable {
             super.didMoveToWindow()
             guard observedWindow !== window else { return }
             // Observe taps without putting a hit-testing layer over MapKit.
-            for recognizer in [singleTap, doubleTap] {
-                observedWindow?.removeGestureRecognizer(recognizer)
-                window?.addGestureRecognizer(recognizer)
-            }
+            observedWindow?.removeGestureRecognizer(singleTap)
+            window?.addGestureRecognizer(singleTap)
             observedWindow = window
             dismissOnTap = nil
         }
@@ -1789,7 +1792,7 @@ private struct ForecastMapTapObserver: UIViewRepresentable {
             while let view = touchedView, !(view is MKMapView) { touchedView = view.superview }
             guard touchedView != nil else { return false }
             // Remember which chart was visible before a map annotation handles this tap.
-            if gestureRecognizer === singleTap { dismissOnTap = onTap }
+            dismissOnTap = onTap
             return true
         }
 
