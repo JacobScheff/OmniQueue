@@ -1,4 +1,5 @@
 import Foundation
+import MapKit
 
 @main
 struct ForecastRouteSearchTests {
@@ -9,6 +10,7 @@ struct ForecastRouteSearchTests {
         try searchesRideIndicesBeyondOneWord()
         try matchesExhaustiveSearch()
         try loadsForecastProbabilityFromService()
+        try followsOriginalWalkwayVertices()
         try preparesForecastsForAnUnbundledPark()
         print("Forecast route search and input tests passed.")
     }
@@ -142,6 +144,42 @@ struct ForecastRouteSearchTests {
         precondition(readings[0].operatingProbability == 0.82 && readings[1].operatingProbability == nil)
     }
 
+    private static func followsOriginalWalkwayVertices() throws {
+        let json = """
+        {"entrance": 1, "elements": [
+          {"type":"node","id":1,"lat":28.0,"lon":-81.0},
+          {"type":"node","id":2,"lat":28.0001,"lon":-81.0002},
+          {"type":"node","id":3,"lat":28.0002,"lon":-81.0},
+          {"type":"node","id":4,"lat":28.0003,"lon":-81.0002},
+          {"type":"node","id":5,"lat":28.0004,"lon":-81.0},
+          {"type":"node","id":6,"lat":28.0001,"lon":-81.0002},
+          {"type":"node","id":7,"lat":28.005,"lon":-81.0},
+          {"type":"way","id":100,"nodes":[1,2,3],"tags":{"highway":"footway","conveying":"yes"}},
+          {"type":"way","id":101,"nodes":[5,4,3],"tags":{"highway":"steps","conveying":"backward"}},
+          {"type":"way","id":102,"nodes":[1,3],"tags":{"highway":"footway","access":"private"}},
+          {"type":"way","id":103,"nodes":[1,3,2,1],"tags":{"highway":"pedestrian","area":"yes"}},
+          {"type":"way","id":104,"nodes":[6,7],"tags":{"highway":"footway"}}
+        ]}
+        """
+        let graph = try JSONDecoder().decode(ParkWalkRoutes.self, from: Data(json.utf8))
+        let entrance = graph.entrance!
+        let endPoint = CLLocationCoordinate2D(latitude: 28.0004, longitude: -81)
+        let isolated = CLLocationCoordinate2D(latitude: 28.005, longitude: -81)
+        let start = graph.snap(entrance)!.node
+        let end = graph.snap(endPoint)!.node
+        let disconnected = graph.snap(isolated)!.node
+        let outward = graph.shortestPaths(from: start, to: [end, disconnected])
+        let path = graph.path(in: outward, to: end)
+        precondition(path.map(\.latitude) == [28, 28.0001, 28.0002, 28.0003, 28.0004])
+        precondition(path.map(\.longitude) == [-81, -81.0002, -81, -81.0002, -81])
+        precondition(graph.path(in: outward, to: disconnected).isEmpty)
+        let center = graph.snap(path[2])!.node
+        let back = graph.shortestPaths(from: center, to: [start])
+        precondition(graph.path(in: back, to: start).map(\.latitude) == [28.0002, 28.0001, 28])
+        let inward = graph.shortestPaths(from: end, to: [start])
+        precondition(graph.path(in: inward, to: start).isEmpty)
+    }
+
     private static func preparesForecastsForAnUnbundledPark() throws {
         let park = ForecastPark(slug: "fixture", entityID: "fixture", name: "Fixture Park", timezone: "GMT",
                                 latitude: 28, longitude: -81)
@@ -172,6 +210,6 @@ struct ForecastRouteSearchTests {
             fatalError("Missing route from an unbundled park")
         }
         precondition(route.stops.first?.rideID == "first" && route.stops.first?.time == 1_500)
-        precondition(route.legs.count == 2 && route.legs.allSatisfy(\.estimated))
+        precondition(route.legs.isEmpty && route.usesWalkingEstimates)
     }
 }

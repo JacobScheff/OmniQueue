@@ -439,15 +439,12 @@ struct ForecastsView: View {
                 ForEach(itinerary.legs) { leg in
                     MapPolyline(coordinates: leg.coordinates)
                         .stroke(Color(red: 0.06, green: 0.11, blue: 0.22),
-                                style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round,
-                                                   dash: leg.estimated ? [3, 9] : []))
+                                style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
                         .mapOverlayLevel(level: .aboveLabels)
                 }
                 ForEach(itinerary.legs) { leg in
                     MapPolyline(coordinates: leg.coordinates)
-                        .stroke(routeBlue, style: leg.estimated
-                                ? StrokeStyle(lineWidth: 4, lineCap: .round, dash: [3, 9])
-                                : Self.routeStroke)
+                        .stroke(routeBlue, style: Self.routeStroke)
                         .mapOverlayLevel(level: .aboveLabels)
                 }
                 Annotation("Starting point", coordinate: itinerary.origin, anchor: .top) {
@@ -754,8 +751,8 @@ struct ForecastsView: View {
                     if let slot { proxy.scrollTo(slot) }
                 }
             }
-            if mapRoute?.legs.contains(where: \.estimated) == true {
-                Text("Dashed legs use estimated walking distances.")
+            if mapRoute?.usesWalkingEstimates == true {
+                Text("Walking times include estimates where mapped walkways are unavailable.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -764,7 +761,7 @@ struct ForecastsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if mapRoute?.legs.contains(where: { !$0.estimated }) == true {
+            if let mapRoute, !mapRoute.legs.isEmpty {
                 Link("Walkways © OpenStreetMap contributors", destination: AppLinks.openStreetMapCopyright)
                     .font(.caption)
                     .foregroundStyle(.secondary)

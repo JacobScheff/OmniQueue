@@ -1,33 +1,5 @@
 import MapKit
 
-struct ParkWalkRoutes: Decodable, Sendable {
-    private let vertices: [[Double]]
-    private let stops: [Int: Int]
-    private let legs: [String: [Int]]
-
-    static func load(parkID: String) -> Self? {
-        guard let url = Bundle.main.url(forResource: "WalkRoutes-\(parkID)", withExtension: "json"),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(Self.self, from: data)
-    }
-
-    func coordinate(for node: Int) -> CLLocationCoordinate2D? {
-        stops[node].flatMap(coordinate(at:))
-    }
-
-    func path(from start: Int, to end: Int) -> [CLLocationCoordinate2D] {
-        let key = "\(min(start, end)):\(max(start, end))"
-        guard let indices = legs[key] else { return [] }
-        let points = indices.compactMap(coordinate(at:))
-        return start <= end ? points : points.reversed()
-    }
-
-    private func coordinate(at index: Int) -> CLLocationCoordinate2D? {
-        guard vertices.indices.contains(index), vertices[index].count == 2 else { return nil }
-        return CLLocationCoordinate2D(latitude: vertices[index][0], longitude: vertices[index][1])
-    }
-}
-
 struct ForecastRouteSettings: Equatable, Codable, Sendable {
     struct Preference: Equatable, Codable, Sendable {
         var level: PriorityLevel?
@@ -101,10 +73,11 @@ struct ForecastRouteRequest: Sendable {
             }
             let preference = level.map { Double($0.score) } ?? existingWeight.map { $0 / 2.5 }
                 ?? Double(PriorityLevel.medium.score)
-            let coordinate = point.flatMap { value -> CLLocationCoordinate2D? in
+            let forecastCoordinate = point.flatMap { value -> CLLocationCoordinate2D? in
                 let coordinate = CLLocationCoordinate2D(latitude: value.latitude, longitude: value.longitude)
                 return CLLocationCoordinate2DIsValid(coordinate) ? coordinate : nil
             }
+            let coordinate = forecastCoordinate ?? ride.flatMap { catalog?.coordinate(for: $0.nodeId) }
             return Attraction(id: id, name: name, coordinate: coordinate, catalogRide: ride, preference: preference,
                               required: override?.required ?? (index.map { guest?.isMustDo($0) == true } ?? false),
                               completed: index.map { (guest?.timesRidden($0) ?? 0) > 0 } ?? false)
@@ -145,45 +118,61 @@ struct ForecastRouteRequest: Sendable {
 struct ForecastRoutePlan: Sendable {
     struct Place: Sendable {
         let coordinate: CLLocationCoordinate2D?
-        let node: Int?
+        let snap: ParkWalkRoutes.Snap?
     }
 
     let attractions: [ForecastRouteRequest.Attraction]
     let places: [Place]
-    let geometry: ParkWalkRoutes?
+    let hasMappedEntrance: Bool
     let input: ForecastRouteSearch.Input
     let missingLocations: Int
+    private let geometry: ParkWalkRoutes?
+    private let trees: [Int: ParkWalkRoutes.Tree]
 
     var origin: Int { attractions.count }
     var exit: Int { origin + 1 }
 
-    init(request: ForecastRouteRequest) {
-        let geometry = ParkWalkRoutes.load(parkID: request.park.entityID)
+    init(request: ForecastRouteRequest, bundle: Bundle = .main) {
+        let geometry = ParkWalkRoutes.load(parkID: request.park.entityID, bundle: bundle)
         self.geometry = geometry
+        hasMappedEntrance = geometry?.entrance != nil
         let attractions = request.attractions
         self.attractions = attractions
         let anchor = CLLocationCoordinate2D(latitude: request.park.latitude, longitude: request.park.longitude)
 
-        func place(node: Int?, fallback: CLLocationCoordinate2D?) -> Place {
-            Place(coordinate: node.flatMap { geometry?.coordinate(for: $0) } ?? fallback, node: node)
+        func place(_ coordinate: CLLocationCoordinate2D?) -> Place {
+            Place(coordinate: coordinate, snap: coordinate.flatMap { geometry?.snap($0) })
         }
-        let ridePlaces = attractions.map { place(node: $0.catalogRide?.nodeId, fallback: $0.coordinate) }
-        let entrance = request.catalog?.location(for: "entrance")
+        let ridePlaces = attractions.map { place($0.coordinate) }
         let saved = request.guest.flatMap { request.catalog?.location(for: $0.location) }
         let start = request.settings.startID.flatMap { id in attractions.firstIndex { $0.id == id } }
         let chosen = start.flatMap { ridePlaces[$0].coordinate == nil ? nil : $0 }
-        let entry = place(node: entrance?.nodeId, fallback: anchor)
-        let origin = chosen.map { ridePlaces[$0] } ?? place(node: saved?.nodeId ?? entrance?.nodeId, fallback: anchor)
+        let entry = place(geometry?.entrance ?? anchor)
+        let savedRide = saved.flatMap { saved in attractions.first { $0.catalogRide?.nodeId == saved.nodeId }?.coordinate }
+        let savedPoint = saved.flatMap { location in
+            location.key == "entrance" ? geometry?.entrance : savedRide ?? request.catalog?.coordinate(for: location.nodeId)
+        }
+        let origin = chosen.map { ridePlaces[$0] } ?? savedPoint.map { place($0) } ?? entry
         let places = ridePlaces + [origin, entry]
         self.places = places
+        let nodes = Set(places.compactMap { $0.snap?.node })
+        let trees = geometry.map { graph in
+            Dictionary(uniqueKeysWithValues: nodes.map { ($0, graph.shortestPaths(from: $0, to: nodes)) })
+        } ?? [:]
+        self.trees = trees
 
         let distances = places.indices.map { from in
             places.indices.map { to -> Double in
                 if from == to { return 0 }
-                let path = Self.path(from: places[from], to: places[to], geometry: geometry)
-                guard !path.points.isEmpty else { return .infinity }
-                let meters = Self.distance(path.points)
-                return path.estimated ? meters * 1.3 : meters
+                let a = places[from], b = places[to]
+                guard let start = a.coordinate, let end = b.coordinate else { return .infinity }
+                let direct = MKMapPoint(start).distance(to: MKMapPoint(end))
+                if direct == 0 { return 0 }
+                if let start = a.snap, let end = b.snap, let tree = trees[start.node],
+                   tree.meters[end.node].isFinite {
+                    return tree.meters[end.node] + (start.meters + end.meters) * 1.3
+                }
+                return direct * 1.3
             }
         }
         let schedule = Set(request.day.scheduled)
@@ -217,22 +206,10 @@ struct ForecastRoutePlan: Sendable {
     }
 
     func path(from: Int, to: Int) -> (points: [CLLocationCoordinate2D], estimated: Bool) {
-        Self.path(from: places[from], to: places[to], geometry: geometry)
-    }
-
-    private static func path(from: Place, to: Place, geometry: ParkWalkRoutes?) -> (points: [CLLocationCoordinate2D], estimated: Bool) {
-        guard let a = from.coordinate, let b = to.coordinate else { return ([], false) }
-        if a.latitude == b.latitude && a.longitude == b.longitude { return ([a], false) }
-        if let geometry, let start = from.node, let end = to.node {
-            return (geometry.path(from: start, to: end), false)
-        }
-        return ([a, b], true)
-    }
-
-    private static func distance(_ points: [CLLocationCoordinate2D]) -> Double {
-        zip(points, points.dropFirst()).reduce(0) { total, pair in
-            total + MKMapPoint(pair.0).distance(to: MKMapPoint(pair.1))
-        }
+        guard input.meters[from][to].isFinite, input.meters[from][to] > 0 else { return ([], false) }
+        guard let geometry, let start = places[from].snap, let end = places[to].snap,
+              let tree = trees[start.node], tree.meters[end.node].isFinite else { return ([], true) }
+        return (geometry.path(in: tree, to: end.node), start.meters > 0 || end.meters > 0)
     }
 }
 
@@ -263,13 +240,13 @@ struct PlannerMapRoute {
     struct Leg: Identifiable {
         let id: Int
         let coordinates: [CLLocationCoordinate2D]
-        let estimated: Bool
     }
 
     let origin: CLLocationCoordinate2D
     let pins: [Pin]
     let legs: [Leg]
     let stops: [Stop]
+    let usesWalkingEstimates: Bool
 
     init?(plan: ForecastRoutePlan, option: ForecastRouteSearch.Option) {
         guard let origin = plan.places[plan.origin].coordinate else { return nil }
@@ -279,16 +256,19 @@ struct PlannerMapRoute {
             return Stop(slot: slot, label: ride.name, rideID: ride.id, place: stop.ride, time: stop.join,
                         wait: stop.wait, required: ride.required)
         }
-        stops.append(Stop(slot: stops.count, label: plan.geometry == nil ? "Return to park map point" : "Exit park",
+        stops.append(Stop(slot: stops.count, label: plan.hasMappedEntrance ? "Exit park" : "Return to park map point",
                           rideID: nil, place: plan.exit, time: option.exitTime, wait: nil, required: false))
         self.stops = stops
         pins = stops.compactMap { stop in
             plan.places[stop.place].coordinate.map { Pin(id: stop.place, coordinate: $0, stop: stop) }
         }
-        legs = zip([plan.origin] + stops.map(\.place), stops).compactMap { from, stop in
-            let path = plan.path(from: from, to: stop.place)
+        let paths = zip([plan.origin] + stops.map(\.place), stops).map { from, stop in
+            plan.path(from: from, to: stop.place)
+        }
+        usesWalkingEstimates = paths.contains { $0.estimated }
+        legs = zip(stops, paths).compactMap { stop, path in
             guard path.points.count > 1 else { return nil }
-            return Leg(id: stop.slot, coordinates: path.points, estimated: path.estimated)
+            return Leg(id: stop.slot, coordinates: path.points)
         }
     }
 

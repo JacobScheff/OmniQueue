@@ -12,7 +12,7 @@ Tap **Route** on any park map with a wait forecast. Use **Show forecast route on
 
 The map route uses the [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` as its reference. The Swift search uses the p90 wait forecast at each five-minute queue-entry opportunity, ride duration, a five-minute buffer, squared preference rewards, walking costs, and operating probability when supplied. The route must include every outstanding must-do and reach the exit by the earlier of the selected departure and the forecast horizon. A completed search proves the best score on this grid under the supplied forecasts and walking estimates. The progress bar tracks the search. If you stop early, any best feasible route found so far remains visible. Use the arrows to browse all tied attraction orders after the search completes.
 
-The app computes routes on-device from the downloaded forecast and attraction coordinates. Disneyland uses bundled OpenStreetMap paths for mapped rides. Dashed legs show straight-line estimates with a distance allowance for walking. For parks without a mapped entrance, the default start and return point is the park map point. Missing ride durations are estimated at five minutes, and attractions without locations can’t be scheduled. Tap a stop card or map marker to highlight it, or tap **Fit route** to bring the itinerary into view.
+The app computes routes on-device from the downloaded forecast, attraction coordinates, and bundled OpenStreetMap walkways for all ten parks. The route starts and ends at the mapped entrance by default. Blue lines follow the original walkway vertices. Where a walkway is missing or an attraction is off the mapped network, the itinerary estimates walking time and the map leaves the gap open. Missing ride durations are estimated at five minutes, and attractions without locations can’t be scheduled. Tap a stop card or map marker to highlight it, or tap **Fit route** to bring the itinerary into view.
 
 ### Build
 
@@ -30,10 +30,16 @@ xcodebuild -project OmniQueueCompanion.xcodeproj -scheme OmniQueueCompanion \
 
 See the [forecast service setup](../Wait%20Time%20Predictions/README.md#ios-forecast-service) to deploy, publish a model, and seed history before testing Forecasts.
 
-After ride or walk-graph changes, regenerate the bundled park catalog and walking paths from the repo root:
+After Disneyland ride or simulation graph changes, regenerate the bundled Planner catalog from the repo root.
 
 ```bash
 python3 "Companion app/export_park_data.py"
+```
+
+Refresh the iOS walkway snapshots separately with Python 3.9 or newer. The exporter bundles every selected OpenStreetMap way and its original node IDs, coordinates, and tags. Each snapshot records the extract bounds, the OpenStreetMap timestamp and the entrance node. Forecast routing uses pedestrian ways, respecting tagged access and direction. Walkway data is available under the Open Database License. [OpenStreetMap copyright and license](https://www.openstreetmap.org/copyright)
+
+```bash
+python3 "Companion app/export_walkways.py"
 ```
 
 Copy an updated `v2.onnx` from `Park/companion/model/` into `OmniQueueCompanion/Resources/` if the checkpoint changes.
@@ -43,7 +49,7 @@ Run the Swift route regression tests from the repo root on macOS:
 ```bash
 xcrun swiftc -O \
   "Companion app"/OmniQueueCompanion/Engine/{ForecastRouteSearch,ForecastClient,WaitTimeService,FuzzyMatch}.swift \
-  "Companion app"/OmniQueueCompanion/Models/{PlannerMapRoute,ParkCatalog,GuestState,WaitBoard}.swift \
+  "Companion app"/OmniQueueCompanion/Models/{PlannerMapRoute,ParkWalkRoutes,ParkCatalog,GuestState,WaitBoard}.swift \
   "Companion app/Tests/ForecastRouteSearchTests.swift" -o /tmp/omniqueue-route-tests
 /tmp/omniqueue-route-tests
 ```

@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 
 struct ParkCatalog: Decodable, Sendable {
@@ -24,6 +25,12 @@ struct ParkCatalog: Decodable, Sendable {
     let nameAliases: [String: Int]
     let actionLabels: [String]
     let model: ModelInfo
+    private let nodeCoordinates: [Int: Coordinate]?
+
+    private struct Coordinate: Decodable, Sendable {
+        let latitude: Double
+        let longitude: Double
+    }
 
     struct Hub: Decodable, Identifiable, Hashable, Sendable {
         let id: Int
@@ -72,6 +79,11 @@ struct ParkCatalog: Decodable, Sendable {
 
     func ride(id: Int) -> Ride? {
         rides.first { $0.id == id }
+    }
+
+    func coordinate(for nodeID: Int) -> CLLocationCoordinate2D? {
+        guard let point = nodeCoordinates?[nodeID] else { return nil }
+        return CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)
     }
 
     func location(for key: String) -> LocationRef? {

@@ -4,6 +4,7 @@ struct ForecastRouteEditor: View {
     let request: ForecastRouteRequest
     let save: (ForecastRouteSettings) -> Void
     private let attractions: [ForecastRouteRequest.Attraction]
+    private let defaultOrigin: String
     @State private var draft: ForecastRouteSettings
     @Environment(\.dismiss) private var dismiss
 
@@ -12,20 +13,27 @@ struct ForecastRouteEditor: View {
         self.save = save
         let attractions = request.attractions
         self.attractions = attractions
+        let hasEntrance = ParkWalkRoutes.load(parkID: request.park.entityID)?.entrance != nil
+        let saved = request.guest.flatMap { request.catalog?.location(for: $0.location) }
+        if let saved, saved.key != "entrance", request.catalog?.coordinate(for: saved.nodeId) != nil {
+            defaultOrigin = saved.name
+        } else {
+            defaultOrigin = hasEntrance ? "Park entrance" : "Park map point"
+        }
         var settings = request.settings
-        if let id = settings.startID, !attractions.contains(where: { $0.id == id }) { settings.startID = nil }
+        if let id = settings.startID, !attractions.contains(where: { $0.id == id && $0.coordinate != nil }) {
+            settings.startID = nil
+        }
         _draft = State(initialValue: settings)
     }
 
     var body: some View {
-        let defaultOrigin = request.guest.flatMap { request.catalog?.location(for: $0.location)?.name }
-            ?? request.catalog?.location(for: "entrance")?.name ?? "Park map point"
         NavigationStack {
             Form {
                 Section("Visit") {
                     Picker("Start at", selection: $draft.startID) {
                         Text(defaultOrigin).tag(nil as String?)
-                        ForEach(attractions.filter { $0.coordinate != nil || $0.catalogRide != nil }) { ride in
+                        ForEach(attractions.filter { $0.coordinate != nil }) { ride in
                             Text(ride.name).tag(Optional(ride.id))
                         }
                     }
