@@ -136,6 +136,7 @@ struct ForecastsView: View {
     @State private var selectedTime: Int?
     @State private var forecastRide: RideSelection?
     @State private var attractionsPark: ForecastPark?
+    @State private var showsLightningLaneGuide = false
     @State private var query = ""
     @State private var routePark: String?
     @State private var selectedRouteStop: RouteStopSelection?
@@ -328,6 +329,11 @@ struct ForecastsView: View {
             }
             .sheet(item: $previewRouteEditor) { routeEditor($0) }
             .sheet(item: $attractionsPark, onDismiss: { query = "" }) { attractions($0) }
+            .sheet(isPresented: $showsLightningLaneGuide) {
+                if let focus, let guide = LightningLaneGuide.forPark(focus.id) {
+                    LightningLaneGuideView(park: focus, guide: guide).id(focus.id)
+                }
+            }
             .fullScreenCover(isPresented: $mapExpanded, onDismiss: fitPreviewRouteAfterClosing) {
                 expandedMap
             }
@@ -382,6 +388,9 @@ struct ForecastsView: View {
         Menu("Map options", systemImage: "ellipsis.circle") {
             if let focus {
                 Button("Attractions", systemImage: "list.bullet") { attractionsPark = focus }
+                if LightningLaneGuide.forPark(focus.id) != nil {
+                    Button("Lightning Lane Drops", systemImage: "bolt.circle") { showsLightningLaneGuide = true }
+                }
             }
             Button("Settings", systemImage: "gearshape") { showsSettings = true }
         }

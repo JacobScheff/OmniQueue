@@ -6,6 +6,10 @@ OmniQueue opens to **Park Map**, with a MapKit preview for the ten parks in the 
 
 The forecast service must include the current `legal_starts` logic: seasonal attractions absent from today’s collector catalog use the model’s existing UNKNOWN slots instead of blocking the entire park’s forecasts. Deploy the updated service as well as rebuilding the iOS app for the Universal forecast fix.
 
+### Lightning Lane drops
+
+At a U.S. Disney park, open **Map options → Lightning Lane Drops** for the selected park’s observed same-day Multi Pass and Single Pass drops. Times are in the park’s time zone. Tap a repeating schedule to see its individual minutes. The guide includes crowd-level conditions, dated notes, and links to the timing sources. It uses bundled historical observations reviewed December 2, 2026. Release size and live availability vary.
+
 ### Forecast routes
 
 Tap **Plan Route** on any park map to choose a starting point, start time, and departure. A future time selected on the timeline becomes the default start if there is no saved start time. Switch to **Ride priorities** within the same sheet, open it directly from the map, or tap **Edit ride priority** on a ride’s wait chart. Set Skip, Low, Medium, or High inline, switch to fine scores from 0 to 100, and star must-dos. Search or filter the list, and sort by name, priority, or shortest wait. The app remembers the sort and scoring mode. Changes save immediately, including when you swipe down or tap **Done**. **Build Route** starts a new route. An open route reflects edits when you close the sheet. Each park’s preferences and visit settings stay on this device. At Disneyland the forecast route uses the saved Disneyland location, visit hours, priorities, must-dos, and completed rides as defaults.

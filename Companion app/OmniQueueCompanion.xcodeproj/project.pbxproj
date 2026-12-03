@@ -41,6 +41,8 @@
 		8B0400000000000000000062 /* ForecastRouteSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000061 /* ForecastRouteSearch.swift */; };
 		8B0400000000000000000058 /* ForecastMapData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000057 /* ForecastMapData.swift */; };
 		8B040000000000000000005A /* ForecastRideDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000059 /* ForecastRideDetail.swift */; };
+		8B0400000000000000000068 /* LightningLaneGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000067 /* LightningLaneGuide.swift */; };
+		8B040000000000000000006A /* LightningLaneGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000069 /* LightningLaneGuideView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -79,6 +81,8 @@
 		8B0400000000000000000061 /* ForecastRouteSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastRouteSearch.swift; sourceTree = "<group>"; };
 		8B0400000000000000000057 /* ForecastMapData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastMapData.swift; sourceTree = "<group>"; };
 		8B0400000000000000000059 /* ForecastRideDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastRideDetail.swift; sourceTree = "<group>"; };
+		8B0400000000000000000067 /* LightningLaneGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightningLaneGuide.swift; sourceTree = "<group>"; };
+		8B0400000000000000000069 /* LightningLaneGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightningLaneGuideView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -131,6 +135,7 @@
 			isa = PBXGroup;
 			children = (
 				8B0400000000000000000025 /* GuestState.swift */,
+				8B0400000000000000000067 /* LightningLaneGuide.swift */,
 				8B040000000000000000005F /* PlannerMapRoute.swift */,
 				8B0400000000000000000066 /* ParkWalkRoutes.swift */,
 				8B0400000000000000000027 /* ParkCatalog.swift */,
@@ -174,6 +179,7 @@
 				8B0400000000000000000052 /* ForecastsView.swift */,
 				8B0400000000000000000063 /* ForecastRouteEditor.swift */,
 				8B0400000000000000000059 /* ForecastRideDetail.swift */,
+				8B0400000000000000000069 /* LightningLaneGuideView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -288,6 +294,7 @@
 				8B0400000000000000000062 /* ForecastRouteSearch.swift in Sources */,
 				8B040000000000000000004E /* FuzzyMatch.swift in Sources */,
 				8B0400000000000000000026 /* GuestState.swift in Sources */,
+				8B0400000000000000000068 /* LightningLaneGuide.swift in Sources */,
 				8B0400000000000000000060 /* PlannerMapRoute.swift in Sources */,
 				8B0400000000000000000065 /* ParkWalkRoutes.swift in Sources */,
 				8B0400000000000000000028 /* ParkCatalog.swift in Sources */,
@@ -305,6 +312,7 @@
 				8B0400000000000000000053 /* ForecastsView.swift in Sources */,
 				8B0400000000000000000064 /* ForecastRouteEditor.swift in Sources */,
 				8B040000000000000000005A /* ForecastRideDetail.swift in Sources */,
+				8B040000000000000000006A /* LightningLaneGuideView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
