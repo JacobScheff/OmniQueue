@@ -494,9 +494,14 @@ struct ForecastsView: View {
         // Constrain MapKit to the card's actual size. Its intrinsic width can
         // otherwise extend under the rounded clipping and cut off attribution.
         return GeometryReader { geometry in
+            let landscape = expanded && geometry.size.width > geometry.size.height
+            let bottomInset = expanded ? geometry.safeAreaInsets.bottom : 0
             MapReader { proxy in
                 mapTiles(park, pins: pins, expanded: expanded, camera: camera, proxy: proxy)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    // Let the native attribution sit lower, with room for the rounded corner.
+                    .safeAreaPadding(.bottom, max(0, bottomInset - 14))
+                    .safeAreaPadding(.leading, bottomInset > 0 && !landscape ? 6 : 0)
+                    .frame(width: geometry.size.width, height: geometry.size.height + bottomInset)
                     .background {
                         ForecastMapTapObserver(onTap: inspection.map { selection in
                             { dismissForecastAfterMapTap(selection) }
@@ -515,44 +520,64 @@ struct ForecastsView: View {
                         }
                     }
             }
-        }
-        .overlay(alignment: .top) {
-            HStack(spacing: 8) {
-                Button { aerial.toggle() } label: {
-                    control(aerial ? "Street map" : "Aerial map", icon: aerial ? "map" : "globe.americas")
-                }
-                locationMenu(park)
-                if expanded {
-                    parkPicker { control("Jump to a park", icon: "mappin.and.ellipse") }
-                }
-                Spacer(minLength: 4)
-                Button {
+            .ignoresSafeArea(.container, edges: expanded ? .bottom : [])
+            .overlay(alignment: .top) {
+                mapToolbar(park, expanded: expanded, landscape: landscape)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Group {
                     if expanded {
-                        restorePreviewCamera()
-                        mapExpanded = false
-                    } else {
-                        expandMap(park)
+                        expandedMapDock(park, inspection: inspection, landscape: landscape, bottomInset: bottomInset)
+                    } else if let inspection {
+                        rideForecastPopup(inspection, expanded: false)
+                            .padding(.trailing, 12)
+                            .padding(.bottom, 24)
                     }
-                } label: {
-                    control(expanded ? "Close full-screen map" : "Expand map",
-                            icon: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection?.id)
             }
-            .buttonStyle(.plain)
-            .padding(10)
         }
-        .overlay(alignment: .bottomTrailing) {
-            Group {
+    }
+
+    private func mapToolbar(_ park: ForecastPark, expanded: Bool, landscape: Bool) -> some View {
+        let spacing = 8.0
+        return HStack(spacing: spacing) {
+            Button { aerial.toggle() } label: {
+                control(aerial ? "Street map" : "Aerial map", icon: aerial ? "map" : "globe.americas")
+            }
+            locationMenu(park)
+            if expanded {
+                parkPicker { control("Jump to a park", icon: "mappin.and.ellipse") }
+            }
+            Spacer(minLength: 4)
+            Button {
                 if expanded {
-                    expandedMapDock(park, inspection: inspection)
-                } else if let inspection {
-                    rideForecastPopup(inspection, expanded: false)
-                        .padding(.trailing, 12)
-                        .padding(.bottom, 24)
+                    restorePreviewCamera()
+                    mapExpanded = false
+                } else {
+                    expandMap(park)
                 }
+            } label: {
+                control(expanded ? "Close full-screen map" : "Expand map",
+                        icon: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection?.id)
         }
+        .buttonStyle(.plain)
+        .frame(minHeight: landscape ? 48 : 44)
+        .overlay {
+            if landscape {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: spacing) { planningButtons(park, overMap: true) }
+                    HStack(spacing: spacing) { planningButtons(park, overMap: true) }
+                        .labelStyle(.iconOnly)
+                        .frame(maxWidth: 120)
+                }
+                .frame(maxWidth: 360)
+                // Reserve equal space on both sides so the pair stays centered.
+                .padding(.horizontal, 3 * (44 + spacing))
+            }
+        }
+        .padding(10)
     }
 
     private func rideForecastPopup(_ inspection: RideSelection, expanded: Bool) -> some View {
@@ -564,10 +589,11 @@ struct ForecastsView: View {
             .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }
 
-    private func expandedMapDock(_ park: ForecastPark, inspection: RideSelection?) -> some View {
+    private func expandedMapDock(_ park: ForecastPark, inspection: RideSelection?,
+                                 landscape: Bool, bottomInset: CGFloat) -> some View {
         VStack(alignment: .trailing, spacing: 8) {
             if let inspection { rideForecastPopup(inspection, expanded: true) }
-            planningControls(park, overMap: true)
+            if !landscape { planningControls(park, overMap: true) }
             if let inspection {
                 timelineCard(inspection.park, compact: true, inspecting: true)
             } else if showingRoute {
@@ -577,14 +603,14 @@ struct ForecastsView: View {
             }
         }
         .frame(maxWidth: 440)
+        // Keep MapKit’s attribution below the dock in portrait and beside it in landscape.
+        .padding(.horizontal, landscape ? 108 : 12)
+        .padding(.bottom, landscape ? 4 : mapAttributionClearance + bottomInset)
+        .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
             expandedDockHeight = height
             if inspection == nil { fitRouteUnlessPanned() }
         }
-        .padding(.horizontal, 12)
-        // Keep MapKit’s own attribution and legal link in the clear beneath the overlay.
-        .padding(.bottom, mapAttributionClearance)
-        .frame(maxWidth: .infinity)
     }
 
     private func planningControls(_ park: ForecastPark, overMap: Bool = false) -> some View {
@@ -798,7 +824,7 @@ struct ForecastsView: View {
         // Let MapKit fit the bounds for this viewport, then ease to its camera.
         let framingMap = MKMapView(frame: CGRect(origin: .zero, size: size))
         if mapExpanded {
-            let bottom = min(expandedDockHeight + mapAttributionClearance, max(0, size.height - 144))
+            let bottom = min(expandedDockHeight, max(0, size.height - 144))
             let padding = UIEdgeInsets(top: 56, left: 0, bottom: bottom, right: 0)
             framingMap.setVisibleMapRect(bounds, edgePadding: padding, animated: false)
         } else {
