@@ -3,6 +3,7 @@ import SwiftUI
 struct PlanView: View {
     let showRouteMap: () -> Void
     @Environment(AppSession.self) private var session
+    @Environment(\.dismiss) private var dismiss
     @State private var focusedStop: RouteStop?
     @State private var pickingLocation = false
     @State private var editingVisit = false
@@ -40,7 +41,7 @@ struct PlanView: View {
             Link("Wait data from ThemeParks.wiki", destination: AppLinks.themeParksWiki)
                 .font(.footnote)
         }
-        .navigationTitle("Planner")
+        .navigationTitle("Live planner")
         .task { session.boot() }
         .sheet(item: $focusedStop) { stop in
             NavigationStack { RouteAlternatives(session: session, stop: stop) }
@@ -49,6 +50,7 @@ struct PlanView: View {
         .sheet(isPresented: $pickingLocation) { LocationPicker().environment(session) }
         .sheet(isPresented: $editingVisit) { PlannerVisitSettings(session: session) }
         .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     Task { await session.refreshWaits(force: true) }

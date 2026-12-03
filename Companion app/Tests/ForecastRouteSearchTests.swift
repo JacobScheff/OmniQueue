@@ -10,6 +10,7 @@ struct ForecastRouteSearchTests {
         try searchesRideIndicesBeyondOneWord()
         try matchesExhaustiveSearch()
         try loadsForecastProbabilityFromService()
+        displaysSplitAndOvernightOperatingHours()
         try followsOriginalWalkwayVertices()
         try preparesForecastsForAnUnbundledPark()
         print("Forecast route search and input tests passed.")
@@ -144,6 +145,15 @@ struct ForecastRouteSearchTests {
         precondition(readings[0].operatingProbability == 0.82 && readings[1].operatingProbability == nil)
     }
 
+    private static func displaysSplitAndOvernightOperatingHours() {
+        func day(scheduled: [Int]) -> ForecastDay {
+            ForecastDay(date: "1970-01-01", state: "recorded", timeline: [], scheduled: scheduled,
+                        snapshots: [], latestObservation: nil, defaultStart: nil, modelAvailable: false, rides: [])
+        }
+        precondition(day(scheduled: []).operatingHours.isEmpty)
+        precondition(day(scheduled: [36_000, 36_300, 86_100, 86_400]).operatingHours == [36_000..<36_600, 86_100..<86_700])
+    }
+
     private static func followsOriginalWalkwayVertices() throws {
         let json = """
         {"entrance": 1, "elements": [
@@ -211,5 +221,28 @@ struct ForecastRouteSearchTests {
         }
         precondition(route.stops.first?.rideID == "first" && route.stops.first?.time == 1_500)
         precondition(route.legs.isEmpty && route.usesWalkingEstimates)
+
+        // A priority saved by the old editor still applies. The new editor can
+        // save a numeric score and start at a ride that has no forecast.
+        let legacy = Data(#"{"preferences":{"first":{"level":3,"required":true}}}"#.utf8)
+        var saved = try JSONDecoder().decode(ForecastRouteSettings.self, from: legacy)
+        precondition(saved.preferences["first"]?.priority == 85 && saved.preferences["first"]?.required == true)
+        saved.preferences["first"]?.score = 73
+        saved.startID = "origin"
+        saved.startTime = 600
+        let restored = try JSONDecoder().decode(ForecastRouteSettings.self, from: JSONEncoder().encode(saved))
+        precondition(restored.startTime == 600)
+        let origin = ForecastRide(id: "origin", name: "Live-only attraction",
+                                  coordinate: .init(latitude: 28.001, longitude: -81))
+        let allRides = rides + [origin]
+        let editable = ForecastRouteRequest.attractions(rides: allRides, forecast: nil, catalog: nil, guest: nil,
+                                                        includeUnforecasted: true)
+        precondition(editable.contains { $0.id == origin.id && !$0.forecasted })
+        let editedRequest = ForecastRouteRequest(park: park, day: day, forecast: forecast, rides: allRides,
+                                                 catalog: nil, guest: nil, settings: restored, requestedStart: 400)
+        let editedPlan = ForecastRoutePlan(request: editedRequest)
+        precondition(editedPlan.places[editedPlan.origin].coordinate?.latitude == 28.001)
+        precondition(editedPlan.attractions.first?.preference == 73 && editedPlan.attractions.first?.required == true)
+        precondition(!editedPlan.attractions.contains { $0.id == origin.id })
     }
 }

@@ -1,17 +1,19 @@
 import SwiftUI
 
+enum RidePrioritySort: String, CaseIterable {
+    case name = "Name"
+    case priority = "My Priority"
+    case wait = "Shortest Wait"
+
+    static let storageKey = "omniqueue.ridePriorities.sort"
+}
+
 struct RidesView: View {
     let session: AppSession
     @State private var query = ""
-    @State private var sort: Sort = .name
+    @AppStorage(RidePrioritySort.storageKey) private var sort: RidePrioritySort = .name
     @State private var onlyMustDos = false
     @State private var selectedRide: ParkCatalog.Ride?
-
-    private enum Sort: String, CaseIterable {
-        case priority = "My Priority"
-        case wait = "Shortest Wait"
-        case name = "Name"
-    }
 
     private var rides: [ParkCatalog.Ride] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -90,7 +92,7 @@ struct RidesView: View {
                     Spacer()
                     Menu {
                         Picker("Sort by", selection: $sort) {
-                            ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            ForEach(RidePrioritySort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }
                     } label: {
                         Label(sort.rawValue, systemImage: "arrow.up.arrow.down").textCase(nil)

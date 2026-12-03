@@ -1,14 +1,14 @@
 # OmniQueue Companion (iOS)
 
-OmniQueue opens to **Forecasts**, with a MapKit preview for the ten parks in the Python wait-time lab. Pan, rotate, tilt, or zoom directly on the map and tap a wait badge for attraction details. The expand button opens the same view of the park in full screen. Zoom out to see park averages or use **Jump to a park** to move the camera. The scrubber moves through the focused park’s operating day and shows other visible parks’ waits at the same instant. **Now** returns to live waits. The attraction chart shows recorded waits, the current median forecast, and its 10th–90th percentile range. Displaying position and heading on the map uses optional Apple Maps location access. Native Apple Maps attribution stays visible and interactive; the timeline sits below the map in full screen.
+OmniQueue opens to **Park Map**, with a MapKit preview for the ten parks in the Python wait-time lab. Tap the park name in the preview or the pin button in full screen to switch parks. The preview shows operating hours below the park name in the park’s time zone. Pan, rotate, tilt, or zoom directly on the map and tap a wait badge for attraction details. The scrubber shows opening and closing times in both map views. It moves through the focused park’s operating day and shows other visible parks’ waits at the same instant. **Now** returns to live waits. The attraction chart shows recorded waits, the current median forecast, and its 10th–90th percentile range. Displaying position and heading on the map uses optional Apple Maps location access. Native Apple Maps attribution stays visible and interactive.
 
-Switch to **Planner** for the Disneyland itinerary. The bundled v2 ONNX route model and live Disneyland wait feed start when you open Planner. Adjust your starting location, visit hours, and ride preferences directly from Planner. Ride Preferences has inline Skip/Low/Medium/High choices in Basic mode and 0–100 sliders in Advanced mode, plus must-dos, search, sorting, and undo/redo. Tap a ride’s name for details and visit history. Tap a route stop to compare alternatives or rate the ride; **Rode it** records the next ride and moves the planner’s starting location there. The **Me** tab shows your Disneyland park pass with rides logged, must-dos, current location, and visit hours. It also includes ride preferences, appearance, and planner data controls. Guest state stays on-device.
+At Disneyland, **Map options** also opens the **Disneyland live planner**. The bundled v2 ONNX model and live Disneyland wait feed start there. Tap a route stop to compare alternatives, or tap **Rode it** to log the ride and start the next recommendation from that location. **Settings** in the same menu contains appearance, support, and the live planner data reset when viewing Disneyland.
 
 The forecast service must include the current `legal_starts` logic: seasonal attractions absent from today’s collector catalog use the model’s existing UNKNOWN slots instead of blocking the entire park’s forecasts. Deploy the updated service as well as rebuilding the iOS app for the Universal forecast fix.
 
 ### Forecast routes
 
-Tap **Route** on any park map with a wait forecast. Use **Show forecast route on map** in Planner to open Disneyland’s forecast route. Select a future time on the map timeline before tapping **Route** to plan from that time. **Route settings** saves the starting point, departure time, and ride preferences for each park on this device. At Disneyland the settings start from the saved Planner location, visit hours, preferences, must-dos, and completed rides.
+Tap **Plan Route** on any park map to choose a starting point, start time, and departure. A future time selected on the timeline becomes the default start if there is no saved start time. Switch to **Ride priorities** within the same sheet, open it directly from the map, or tap **Edit ride priority** on a ride’s wait chart. Set Skip, Low, Medium, or High inline, switch to fine scores from 0 to 100, and star must-dos. Search or filter the list, and sort by name, priority, or shortest wait. The app remembers the sort and scoring mode. Changes save immediately, including when you swipe down or tap **Done**. **Build Route** starts a new route. An open route reflects edits when you close the sheet. Each park’s preferences and visit settings stay on this device. At Disneyland the forecast route uses the saved live planner location, visit hours, priorities, must-dos, and completed rides as defaults.
 
 The map route uses the [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` as its reference. The Swift search uses the p90 wait forecast at each five-minute queue-entry opportunity, ride duration, a five-minute buffer, squared preference rewards, walking costs, and operating probability when supplied. The route must include every outstanding must-do and reach the exit by the earlier of the selected departure and the forecast horizon. A completed search proves the best score on this grid under the supplied forecasts and walking estimates. The progress bar tracks the search. If you stop early, any best feasible route found so far remains visible. Use the arrows to browse all tied attraction orders after the search completes.
 
@@ -28,7 +28,7 @@ xcodebuild -project OmniQueueCompanion.xcodeproj -scheme OmniQueueCompanion \
   OMNIQUEUE_FORECAST_URL="https://YOUR-SERVICE.onrender.com" build
 ```
 
-See the [forecast service setup](../Wait%20Time%20Predictions/README.md#ios-forecast-service) to deploy, publish a model, and seed history before testing Forecasts.
+Deploy the service, publish a model, and seed history before testing the park map. [Forecast service setup](../Wait%20Time%20Predictions/README.md#ios-forecast-service)
 
 After Disneyland ride or simulation graph changes, regenerate the bundled Planner catalog from the repo root.
 
@@ -56,7 +56,7 @@ xcrun swiftc -O \
 
 ## App Store Connect
 
-Public site URLs (also linked from the Me tab and the disclaimer):
+These public site URLs are also linked from Settings and the disclaimer.
 
 | Field | URL |
 |-------|-----|
@@ -75,9 +75,9 @@ Set a build number higher than the last uploaded build before archiving. The app
 3. Export compliance: the project sets `ITSAppUsesNonExemptEncryption = NO` (HTTPS only). Answer the Connect questionnaire the same way if asked again.
 4. Review App Privacy responses and the privacy policy against the deployed service’s request logging and retention. Forecast requests contain the park and operating date. Guest preferences and visit history stay in on-device `UserDefaults`. Optional location and heading are used by Apple Maps and are not sent to the forecast service.
 5. Age rating: no restricted content; travel utility.
-6. Lead with Forecasts in screenshots, include Planner, and describe the independent app in the listing.
+6. Lead with Park Map in screenshots, show the route editor, and describe the independent app in the listing.
 7. Suggested review notes:
 
-> OmniQueue is an independent app that opens to a map of ten theme parks. There is no login. In Forecasts, pan the map or jump to a park, then use today’s timeline to view recorded waits and predictions. Switch to Planner for Disneyland ride preferences and on-device recommendations. Set your current Disneyland stop in Me.
+> OmniQueue is an independent app that opens to a map of ten theme parks. There is no login. Tap the park name to switch parks, then use the timeline to view today’s recorded waits and predictions. Tap Plan Route or Ride priorities to customize an on-device itinerary for the selected park.
 
 OmniQueue is not affiliated with, authorized by, or endorsed by The Walt Disney Company. Wait times are unofficial estimates powered by ThemeParks.wiki.

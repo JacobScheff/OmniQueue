@@ -24,7 +24,7 @@
 		8B0400000000000000000036 /* DisclaimerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000035 /* DisclaimerView.swift */; };
 		8B040000000000000000005C /* VisitLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000005B /* VisitLayout.swift */; };
 		8B040000000000000000003C /* LocationPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000003B /* LocationPicker.swift */; };
-		8B040000000000000000003E /* MeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000003D /* MeView.swift */; };
+		8B040000000000000000003E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000003D /* SettingsView.swift */; };
 		8B0400000000000000000040 /* PlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000003F /* PlanView.swift */; };
 		8B0400000000000000000042 /* RidesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000041 /* RidesView.swift */; };
 		8B0400000000000000000044 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000043 /* RootView.swift */; };
@@ -61,7 +61,7 @@
 		8B0400000000000000000035 /* DisclaimerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisclaimerView.swift; sourceTree = "<group>"; };
 		8B040000000000000000005B /* VisitLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisitLayout.swift; sourceTree = "<group>"; };
 		8B040000000000000000003B /* LocationPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationPicker.swift; sourceTree = "<group>"; };
-		8B040000000000000000003D /* MeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeView.swift; sourceTree = "<group>"; };
+		8B040000000000000000003D /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		8B040000000000000000003F /* PlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000041 /* RidesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RidesView.swift; sourceTree = "<group>"; };
 		8B0400000000000000000043 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
@@ -167,7 +167,7 @@
 			children = (
 				8B040000000000000000000F /* Components */,
 				8B040000000000000000003B /* LocationPicker.swift */,
-				8B040000000000000000003D /* MeView.swift */,
+				8B040000000000000000003D /* SettingsView.swift */,
 				8B040000000000000000003F /* PlanView.swift */,
 				8B0400000000000000000041 /* RidesView.swift */,
 				8B0400000000000000000043 /* RootView.swift */,
@@ -298,7 +298,7 @@
 				8B0400000000000000000036 /* DisclaimerView.swift in Sources */,
 				8B040000000000000000005C /* VisitLayout.swift in Sources */,
 				8B040000000000000000003C /* LocationPicker.swift in Sources */,
-				8B040000000000000000003E /* MeView.swift in Sources */,
+				8B040000000000000000003E /* SettingsView.swift in Sources */,
 				8B0400000000000000000040 /* PlanView.swift in Sources */,
 				8B0400000000000000000042 /* RidesView.swift in Sources */,
 				8B0400000000000000000044 /* RootView.swift in Sources */,

@@ -18,6 +18,7 @@ struct ForecastRideDetail: View {
     let selectTime: (Int) -> Void
     var chartHeight: CGFloat = 235
     var dismiss: (() -> Void)?
+    var editPriority: (() -> Void)?
 
     var body: some View {
         let recorded = points(data?.day?.snapshots ?? [], include: { $0.timestamp <= now && $0.source == "observed" })
@@ -35,6 +36,18 @@ struct ForecastRideDetail: View {
                 Text("A wait chart isn’t available for this attraction today.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+            }
+            if let editPriority {
+                Divider()
+                Button(action: editPriority) {
+                    Label("Edit ride priority", systemImage: "star")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityIdentifier("map-edit-ride-priority")
             }
         }
         .padding(dismiss == nil ? 16 : 12)

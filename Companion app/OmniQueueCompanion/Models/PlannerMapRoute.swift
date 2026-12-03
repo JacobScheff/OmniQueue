@@ -4,9 +4,15 @@ struct ForecastRouteSettings: Equatable, Codable, Sendable {
     struct Preference: Equatable, Codable, Sendable {
         var level: PriorityLevel?
         var required: Bool?
+        var score: Int? = nil
+
+        var priority: Double? { (score ?? level?.score).map { Double(min(max($0, 0), 100)) } }
     }
 
+    static let entranceID = "park:entrance"
+
     var startID: String?
+    var startTime: Int?
     var leave: Int?
     var preferences: [String: Preference] = [:]
 }
@@ -14,12 +20,16 @@ struct ForecastRouteSettings: Equatable, Codable, Sendable {
 struct ForecastRouteRequest: Sendable {
     struct Attraction: Identifiable, Sendable {
         let id: String
+        let settingsID: String
         let name: String
         let coordinate: CLLocationCoordinate2D?
         let catalogRide: ParkCatalog.Ride?
         let preference: Double
         let required: Bool
         let completed: Bool
+        let forecasted: Bool
+
+        func matches(_ identifier: String?) -> Bool { id == identifier || settingsID == identifier }
     }
 
     let park: ForecastPark
@@ -32,9 +42,11 @@ struct ForecastRouteRequest: Sendable {
     let requestedStart: Int
 
     var start: Int {
-        max(requestedStart, day.scheduled.first ?? requestedStart, visitTime(guest?.arrivalHour) ?? requestedStart,
+        max(requestedStart, day.scheduled.first ?? requestedStart,
             forecast.snapshots.map(\.timestamp).min() ?? requestedStart)
     }
+
+    var suggestedStart: Int { max(start, visitTime(guest?.arrivalHour) ?? requestedStart) }
 
     var forecastEnd: Int {
         min(day.scheduled.last.map { $0 + ForecastRouteSearch.step } ?? Int.max,
@@ -46,6 +58,11 @@ struct ForecastRouteRequest: Sendable {
     }
 
     var attractions: [Attraction] {
+        Self.attractions(rides: rides, forecast: forecast, catalog: catalog, guest: guest, settings: settings)
+    }
+
+    static func attractions(rides: [ForecastRide], forecast: WaitForecast?, catalog: ParkCatalog?, guest: GuestState?,
+                            settings: ForecastRouteSettings = .init(), includeUnforecasted: Bool = false) -> [Attraction] {
         var names: [String: ParkCatalog.Ride] = [:]
         var known: [String: ParkCatalog.Ride] = [:]
         if let catalog {
@@ -57,30 +74,33 @@ struct ForecastRouteRequest: Sendable {
                 names[FuzzyMatch.fold(name)] = catalog.ride(id: index)
             }
         }
-        let forecastRides = Dictionary(forecast.snapshots.flatMap { frame in
-            frame.rides.map { ($0.id, $0.name) }
-        }, uniquingKeysWith: { first, _ in first })
+        var forecastRides: [String: String] = [:]
+        for frame in forecast?.snapshots ?? [] {
+            for ride in frame.rides where forecastRides[ride.id] == nil { forecastRides[ride.id] = ride.name }
+        }
         let feed = Dictionary(rides.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var matched = Set<Int>()
         var attractions: [Attraction] = []
 
-        func make(id: String, name: String, point: ForecastRide.Coordinate?, ride: ParkCatalog.Ride?) -> Attraction {
-            let override = settings.preferences[id]
+        func make(id: String, name: String, ride: ParkCatalog.Ride?) -> Attraction {
+            let savedID = ride?.entityId ?? ride.map { "catalog:\($0.id)" } ?? id
+            let override = settings.preferences[savedID] ?? settings.preferences[id]
             let index = ride?.id
-            let level = override?.level
             let existingWeight = index.flatMap { index in
                 guest?.preferenceWeights.indices.contains(index) == true ? guest?.preferenceWeights[index] : nil
             }
-            let preference = level.map { Double($0.score) } ?? existingWeight.map { $0 / 2.5 }
+            let preference = override?.priority ?? existingWeight.map { $0 / 2.5 }
                 ?? Double(PriorityLevel.medium.score)
-            let forecastCoordinate = point.flatMap { value -> CLLocationCoordinate2D? in
+            let forecastCoordinate = feed[id]?.coordinate.flatMap { value -> CLLocationCoordinate2D? in
                 let coordinate = CLLocationCoordinate2D(latitude: value.latitude, longitude: value.longitude)
                 return CLLocationCoordinate2DIsValid(coordinate) ? coordinate : nil
             }
             let coordinate = forecastCoordinate ?? ride.flatMap { catalog?.coordinate(for: $0.nodeId) }
-            return Attraction(id: id, name: name, coordinate: coordinate, catalogRide: ride, preference: preference,
+            return Attraction(id: id, settingsID: savedID, name: name, coordinate: coordinate,
+                              catalogRide: ride, preference: preference,
                               required: override?.required ?? (index.map { guest?.isMustDo($0) == true } ?? false),
-                              completed: index.map { (guest?.timesRidden($0) ?? 0) > 0 } ?? false)
+                              completed: index.map { (guest?.timesRidden($0) ?? 0) > 0 } ?? false,
+                              forecasted: forecastRides[id] != nil)
         }
 
         // Exact entity matches take precedence over name aliases and old IDs.
@@ -89,12 +109,23 @@ struct ForecastRouteRequest: Sendable {
             guard let name = forecastRides[id] else { continue }
             let mapped = known[id] ?? names[FuzzyMatch.fold(name)]
             if let mapped, !matched.insert(mapped.id).inserted { continue }
-            attractions.append(make(id: id, name: name, point: feed[id]?.coordinate, ride: mapped))
+            attractions.append(make(id: id, name: name, ride: mapped))
+        }
+        // Keep feed-only rides editable as soon as their park data arrives.
+        let unforecasted = feed.values.filter { forecastRides[$0.id] == nil }.sorted {
+            (known[$0.id] == nil ? 1 : 0, $0.id) < (known[$1.id] == nil ? 1 : 0, $1.id)
+        }
+        for item in unforecasted {
+            let mapped = known[item.id] ?? names[FuzzyMatch.fold(item.name)]
+            if let mapped, matched.contains(mapped.id) { continue }
+            let attraction = make(id: item.id, name: item.name, ride: mapped)
+            if let mapped { matched.insert(mapped.id) }
+            if includeUnforecasted || attraction.required { attractions.append(attraction) }
         }
         for ride in catalog?.rides ?? [] where !matched.contains(ride.id) {
             let id = ride.entityId ?? "catalog:\(ride.id)"
-            let attraction = make(id: id, name: ride.name, point: feed[id]?.coordinate, ride: ride)
-            if attraction.required { attractions.append(attraction) }
+            let attraction = make(id: id, name: ride.name, ride: ride)
+            if includeUnforecasted || attraction.required { attractions.append(attraction) }
         }
         return attractions.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
@@ -145,14 +176,21 @@ struct ForecastRoutePlan: Sendable {
         }
         let ridePlaces = attractions.map { place($0.coordinate) }
         let saved = request.guest.flatMap { request.catalog?.location(for: $0.location) }
-        let start = request.settings.startID.flatMap { id in attractions.firstIndex { $0.id == id } }
-        let chosen = start.flatMap { ridePlaces[$0].coordinate == nil ? nil : $0 }
         let entry = place(geometry?.entrance ?? anchor)
+        let startID = request.settings.startID
+        var chosen = attractions.first { $0.matches(startID) }?.coordinate
+        if chosen == nil, let startID, startID != ForecastRouteSettings.entranceID {
+            let available = ForecastRouteRequest.attractions(rides: request.rides, forecast: request.forecast,
+                                                             catalog: request.catalog, guest: request.guest,
+                                                             includeUnforecasted: true)
+            chosen = available.first { $0.matches(startID) }?.coordinate
+        }
         let savedRide = saved.flatMap { saved in attractions.first { $0.catalogRide?.nodeId == saved.nodeId }?.coordinate }
         let savedPoint = saved.flatMap { location in
             location.key == "entrance" ? geometry?.entrance : savedRide ?? request.catalog?.coordinate(for: location.nodeId)
         }
-        let origin = chosen.map { ridePlaces[$0] } ?? savedPoint.map { place($0) } ?? entry
+        let origin = startID == ForecastRouteSettings.entranceID ? entry
+            : chosen.map { place($0) } ?? savedPoint.map { place($0) } ?? entry
         let places = ridePlaces + [origin, entry]
         self.places = places
         let nodes = Set(places.compactMap { $0.snap?.node })

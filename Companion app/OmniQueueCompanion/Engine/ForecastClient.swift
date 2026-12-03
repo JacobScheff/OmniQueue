@@ -105,6 +105,23 @@ struct ForecastDay: Decodable, Sendable {
     let defaultStart: Int?
     let modelAvailable: Bool
     let rides: [ForecastRide]
+
+    var operatingHours: [Range<Int>] {
+        guard var opening = scheduled.first else { return [] }
+        // The forecast service supplies five-minute slot starts, including after midnight.
+        let interval = 5 * 60
+        var closing = opening + interval
+        var hours: [Range<Int>] = []
+        for tick in scheduled.dropFirst() {
+            if tick > closing {
+                hours.append(opening..<closing)
+                opening = tick
+            }
+            closing = tick + interval
+        }
+        hours.append(opening..<closing)
+        return hours
+    }
 }
 
 struct ForecastLiveWaits: Sendable {
