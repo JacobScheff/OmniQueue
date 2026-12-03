@@ -26,6 +26,78 @@ struct ForecastsView: View {
         var id: String { park.id }
     }
 
+    private enum RouteStopSelection: Equatable {
+        case ride(String)
+        case exit
+
+        init(_ stop: PlannerMapRoute.Stop) {
+            self = stop.rideID.map(Self.ride) ?? .exit
+        }
+    }
+
+    private struct CameraFlight: Equatable {
+        let start: MapCamera
+        let destination: MapCamera
+        let expanded: Bool
+        private let id = UUID()
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+        func timeline() -> KeyframeTimeline<MapCamera> {
+            let travel = MKMapPoint(start.centerCoordinate).distance(to: MKMapPoint(destination.centerCoordinate))
+            let viewingDistance = max(start.distance, destination.distance)
+            let needsOverview = travel > viewingDistance * 1.8
+            let zoomChange = abs(log10(max(1, start.distance) / max(1, destination.distance)))
+            let duration = needsOverview
+                ? min(2.6, 1.15 + log10(travel / viewingDistance) * 0.55)
+                : min(1.5, 0.7 + max(0, zoomChange - 0.6) * 0.35)
+            let overviewDistance = max(viewingDistance, min(travel * 0.85, 15_000_000))
+            let heading = start.heading + (destination.heading - start.heading).remainder(dividingBy: 360)
+            let zeroCoordinate = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+            let centers = needsOverview
+                ? [(start.centerCoordinate, duration * 0.27), (destination.centerCoordinate, duration * 0.46),
+                   (destination.centerCoordinate, duration * 0.27)]
+                : [(destination.centerCoordinate, duration)]
+            let distances = needsOverview
+                ? Self.zoom(from: start.distance, to: overviewDistance, duration: duration * 0.33)
+                    + [CubicKeyframe(overviewDistance, duration: duration * 0.34, startVelocity: 0, endVelocity: 0)]
+                    + Self.zoom(from: overviewDistance, to: destination.distance, duration: duration * 0.33)
+                : Self.zoom(from: start.distance, to: destination.distance, duration: duration)
+
+            return KeyframeTimeline(initialValue: start) {
+                KeyframeTrack(\.centerCoordinate) {
+                    for (center, time) in centers {
+                        CubicKeyframe(center, duration: time,
+                                      startVelocity: zeroCoordinate, endVelocity: zeroCoordinate)
+                    }
+                }
+                KeyframeTrack(\.distance) {
+                    for keyframe in distances { keyframe }
+                }
+                KeyframeTrack(\.heading) {
+                    CubicKeyframe(heading, duration: duration, startVelocity: 0, endVelocity: 0)
+                }
+                KeyframeTrack(\.pitch) {
+                    CubicKeyframe(destination.pitch, duration: duration, startVelocity: 0, endVelocity: 0)
+                }
+            }
+        }
+
+        private static func zoom(from start: Double, to end: Double, duration: TimeInterval) -> [CubicKeyframe<Double>] {
+            // Equal changes in zoom level feel even across street and continental scales.
+            let steps = 10
+            let startLevel = log(max(1, start))
+            let levelChange = log(max(1, end)) - startLevel
+            return (1...steps).map { step in
+                let progress = Double(step) / Double(steps)
+                let eased = progress * progress * (3 - 2 * progress)
+                let distance = step == steps ? end : exp(startLevel + levelChange * eased)
+                return CubicKeyframe(distance, duration: duration / Double(steps),
+                                     startVelocity: step == 1 ? 0 : nil, endVelocity: step == steps ? 0 : nil)
+            }
+        }
+    }
+
     @AppStorage("omniqueue.forecast.park") private var focusedParkID = "disneyland"
     @Namespace private var mapTransition
     @State private var store = ForecastMapStore()
@@ -33,7 +105,10 @@ struct ForecastsView: View {
     @State private var centerWhenLocated = false
     @State private var previewCamera: MapCameraPosition = .automatic
     @State private var expandedCamera: MapCameraPosition = .automatic
+    @State private var previewMapSize: CGSize = .zero
+    @State private var expandedMapSize: CGSize = .zero
     @State private var lastCamera: MapCamera?
+    @State private var cameraFlight: CameraFlight?
     @State private var viewport: MKCoordinateRegion?
     @State private var showsParkSummaries = false
     @State private var mapExpanded = false
@@ -47,7 +122,7 @@ struct ForecastsView: View {
     @State private var showsRides = false
     @State private var query = ""
     @State private var routePark: String?
-    @State private var selectedRouteSlot: Int?
+    @State private var selectedRouteStop: RouteStopSelection?
     @State private var editingPreviewRoute = false
     @State private var editingExpandedRoute = false
     @State private var routeStart = 0
@@ -130,7 +205,8 @@ struct ForecastsView: View {
     }
     private var routeStops: [PlannerMapRoute.Stop] { mapRoute?.stops ?? [] }
     private var highlightedRouteSlot: Int? {
-        routeStops.first { $0.slot == selectedRouteSlot }?.slot ?? routeStops.first?.slot
+        let stops = routeStops
+        return stops.first { RouteStopSelection($0) == selectedRouteStop }?.slot ?? stops.first?.slot
     }
     private var mapRoute: PlannerMapRoute? {
         guard showingRoute else { return nil }
@@ -198,17 +274,12 @@ struct ForecastsView: View {
             .accessibilityHidden(mapExpanded)
             .navigationTitle("Forecasts")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !store.parks.isEmpty { jumpMenu() }
-                }
-            }
             .sheet(item: $previewRide) { ride in detailSheet(ride) { previewRide = nil } }
             .sheet(isPresented: $editingPreviewRoute) { routeEditor }
             .sheet(isPresented: $showsRides, onDismiss: { query = "" }) {
                 if let focus { attractions(focus) }
             }
-            .fullScreenCover(isPresented: $mapExpanded, onDismiss: restorePreviewCamera) {
+            .fullScreenCover(isPresented: $mapExpanded, onDismiss: fitPreviewRouteAfterClosing) {
                 expandedMap
             }
         }
@@ -225,6 +296,9 @@ struct ForecastsView: View {
         }
         .onChange(of: routeResults != nil) { _, finished in
             if finished { fitRouteUnlessPanned() }
+        }
+        .task(id: cameraFlight) {
+            if let cameraFlight { await animateCamera(cameraFlight) }
         }
         .task(id: search) { await buildRoute(search) }
         .task(id: visibleParks.map(\.id)) { await store.load(visibleParks.map(\.id)) }
@@ -300,7 +374,7 @@ struct ForecastsView: View {
         }
     }
 
-    private func jumpMenu(overMap: Bool = false) -> some View {
+    private var jumpMenu: some View {
         Menu {
             ForEach(store.parks) { park in
                 Button {
@@ -311,9 +385,9 @@ struct ForecastsView: View {
                 }
             }
         } label: {
-            if overMap { control("Jump to a park", icon: "mappin.and.ellipse") }
-            else { Label("Jump to a park", systemImage: "mappin.and.ellipse") }
+            control("Jump to a park", icon: "mappin.and.ellipse")
         }
+        .accessibilityIdentifier("map-park-picker")
     }
 
     @ViewBuilder
@@ -354,6 +428,10 @@ struct ForecastsView: View {
             MapReader { proxy in
                 mapTiles(park, pins: pins, expanded: expanded, camera: camera, proxy: proxy)
                     .frame(width: geometry.size.width, height: geometry.size.height)
+                    .onGeometryChange(for: CGSize.self, of: \.size) { size in
+                        if expanded { expandedMapSize = size }
+                        else { previewMapSize = size }
+                    }
                     .overlay {
                         if let mapRoute, isVisible, mapExpanded == expanded,
                            scenePhase == .active, !reduceMotion {
@@ -370,7 +448,7 @@ struct ForecastsView: View {
                     control(aerial ? "Street map" : "Aerial map", icon: aerial ? "map" : "globe.americas")
                 }
                 locationMenu(park)
-                if expanded { jumpMenu(overMap: true) }
+                jumpMenu
                 Spacer(minLength: 4)
                 Button {
                     if showingRoute {
@@ -381,15 +459,18 @@ struct ForecastsView: View {
                         showRoute(for: park)
                     }
                 } label: {
-                    Label("Route", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .frame(height: 44)
-                        .foregroundStyle(showingRoute ? Color.white : Color.primary)
-                        .background {
-                            if showingRoute { Capsule().fill(Color(red: 0.13, green: 0.25, blue: 0.46)) }
-                            else { Capsule().fill(.regularMaterial) }
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        Label("Route", systemImage: "point.topleft.down.to.point.bottomright.curvepath").fixedSize()
+                        Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(showingRoute ? Color.white : Color.primary)
+                    .background {
+                        if showingRoute { Capsule().fill(Color(red: 0.13, green: 0.25, blue: 0.46)) }
+                        else { Capsule().fill(.regularMaterial) }
+                    }
                 }
                 .accessibilityLabel(showingRoute ? "Hide forecast route" : "Show forecast route")
                 Button {
@@ -422,11 +503,8 @@ struct ForecastsView: View {
 
     private func expandMap(_ park: ForecastPark) {
         guard !mapExpanded else { return }
-        if let mapRoute, !previewCamera.positionedByUser {
-            expandedCamera = .rect(mapRoute.bounds)
-        } else {
-            expandedCamera = .camera(lastCamera ?? defaultCamera(park))
-        }
+        cameraFlight = nil
+        expandedCamera = .camera(lastCamera ?? defaultCamera(park))
         mapExpanded = true
     }
 
@@ -498,13 +576,18 @@ struct ForecastsView: View {
         }
         .mapControls { }
         .mapStyle(aerial ? .imagery(elevation: .realistic) : .standard(elevation: .flat))
+        .onChange(of: camera.wrappedValue.positionedByUser) { _, positionedByUser in
+            if positionedByUser, mapExpanded == expanded { cameraFlight = nil }
+        }
         .onMapCameraChange(frequency: .continuous) { context in
-            if mapExpanded == expanded, location.authorized, location.mapHeading != context.camera.heading {
+            guard mapExpanded == expanded else { return }
+            lastCamera = context.camera
+            if location.authorized, location.mapHeading != context.camera.heading {
                 location.mapHeading = context.camera.heading
             }
         }
         .onMapCameraChange(frequency: .onEnd) { context in
-            if mapExpanded == expanded { cameraChanged(context) }
+            if mapExpanded == expanded { cameraChanged(context, positionedByUser: camera.wrappedValue.positionedByUser) }
         }
         .accessibilityLabel("Park wait map")
     }
@@ -515,7 +598,7 @@ struct ForecastsView: View {
         routeStart = max(selectedTime ?? current, current)
         routePark = park.entityID
         routePaused = false
-        selectedRouteSlot = nil
+        selectedRouteStop = nil
         routeResults = nil
         routeCandidate = nil
     }
@@ -569,7 +652,6 @@ struct ForecastsView: View {
                     finishedRouteKey = key
                     routeCandidate = nil
                     routeProgress = nil
-                    selectedRouteSlot = nil
                 }
             }
         } catch {
@@ -581,13 +663,23 @@ struct ForecastsView: View {
 
     private func fitRouteUnlessPanned() {
         let camera = mapExpanded ? expandedCamera : previewCamera
-        if !camera.positionedByUser { fitRoute() }
+        guard !camera.positionedByUser,
+              !routeStops.contains(where: { RouteStopSelection($0) == selectedRouteStop }) else { return }
+        fitRoute()
     }
 
     private func fitRoute() {
         guard let mapRoute else { return }
-        if mapExpanded { expandedCamera = .rect(mapRoute.bounds) }
-        else { previewCamera = .rect(mapRoute.bounds) }
+        let bounds = mapRoute.bounds
+        let size = mapExpanded ? expandedMapSize : previewMapSize
+        guard size.width > 0, size.height > 0 else {
+            setMapPosition(.rect(bounds), animated: true)
+            return
+        }
+        // Let MapKit fit the bounds for this viewport, then ease to its camera.
+        let framingMap = MKMapView(frame: CGRect(origin: .zero, size: size))
+        framingMap.setVisibleMapRect(bounds, animated: false)
+        moveMap(to: MapCamera(framingMap.camera))
     }
 
     private func routeTitleIDs(_ pins: [PlannerMapRoute.Pin], proxy: MapProxy) -> Set<Int> {
@@ -611,29 +703,24 @@ struct ForecastsView: View {
         return visible
     }
 
-    private func selectRouteStop(_ stop: PlannerMapRoute.Stop) {
-        selectedRouteSlot = stop.slot
-        guard let coordinate = mapRoute?.pins.first(where: { $0.stop.slot == stop.slot })?.coordinate,
-              let lastCamera else { return }
-        if let viewport, !showsParkSummaries,
-           abs(coordinate.latitude - viewport.center.latitude) < viewport.span.latitudeDelta * 0.43,
-           abs(coordinate.longitude - viewport.center.longitude) < viewport.span.longitudeDelta * 0.43 { return }
-        let camera = MapCamera(centerCoordinate: coordinate, distance: min(lastCamera.distance, 1_650),
-                               heading: lastCamera.heading, pitch: lastCamera.pitch)
-        if mapExpanded { expandedCamera = .camera(camera) }
-        else { previewCamera = .camera(camera) }
+    private func selectRouteStop(_ stop: PlannerMapRoute.Stop, park: ForecastPark) {
+        selectedRouteStop = RouteStopSelection(stop)
+        guard let coordinate = mapRoute?.pins.first(where: { $0.stop.slot == stop.slot })?.coordinate else { return }
+        let current = lastCamera ?? defaultCamera(park)
+        let camera = MapCamera(centerCoordinate: coordinate, distance: min(current.distance, 1_000),
+                               heading: current.heading, pitch: current.pitch)
+        moveMap(to: camera)
     }
 
     private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark, expanded: Bool) -> some View {
         let isSelected = stop.slot == highlightedRouteSlot
-        let detailRideID = isSelected ? stop.rideID : nil
         return Button {
-            if let rideID = detailRideID {
+            if stop.slot == highlightedRouteSlot, let rideID = stop.rideID {
                 let ride = store.data[park.id]?.rides.first { $0.id == rideID }
                     ?? ForecastRide(id: rideID, name: stop.label, coordinate: nil)
                 showRideForecast(ride, park: park, expanded: expanded)
             } else {
-                selectRouteStop(stop)
+                selectRouteStop(stop, park: park)
             }
         } label: {
             HStack(spacing: 3) {
@@ -665,7 +752,7 @@ struct ForecastsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Stop \(stop.slot + 1), \(stop.label)\(stop.reading.map { ", forecast " + $0.label } ?? "")")
-        .accessibilityHint(detailRideID == nil ? "Highlights this stop in the route" : "Opens this ride’s forecast")
+        .accessibilityHint(isSelected && stop.rideID != nil ? "Opens this ride’s forecast" : "Highlights and centers this stop on the map")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("map-route-stop-\(stop.slot)")
     }
@@ -781,7 +868,7 @@ struct ForecastsView: View {
         if results.options.count > 1 || results.following != nil {
             HStack {
                 Button {
-                    selectedRouteSlot = nil
+                    selectedRouteStop = nil
                     routeResults?.selected -= 1
                 } label: {
                     Image(systemName: "chevron.left")
@@ -801,7 +888,7 @@ struct ForecastsView: View {
                 .font(.subheadline)
                 Spacer()
                 Button {
-                    selectedRouteSlot = nil
+                    selectedRouteStop = nil
                     routeResults?.selectNext()
                 } label: {
                     Image(systemName: "chevron.right")
@@ -815,7 +902,7 @@ struct ForecastsView: View {
 
     private func routeStopCard(_ stop: PlannerMapRoute.Stop, park: ForecastPark) -> some View {
         let isSelected = stop.slot == highlightedRouteSlot
-        return Button { selectRouteStop(stop) } label: {
+        return Button { selectRouteStop(stop, park: park) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Text("Stop \(stop.slot + 1) · \(park.clock(stop.time))")
@@ -854,7 +941,7 @@ struct ForecastsView: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityHint("Highlights this stop on the map")
+        .accessibilityHint("Highlights and centers this stop on the map")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("route-card-\(stop.slot)")
     }
@@ -1111,7 +1198,7 @@ struct ForecastsView: View {
 
     private func initialize() async {
         await store.loadParks()
-        if lastCamera == nil, let focus { jump(to: focus) }
+        if lastCamera == nil, let focus { jump(to: focus, animated: false) }
     }
 
     private func refresh() async {
@@ -1153,7 +1240,7 @@ struct ForecastsView: View {
         }
     }
 
-    private func jump(to park: ForecastPark) {
+    private func jump(to park: ForecastPark, animated: Bool = true) {
         if focusedParkID != park.id { playing = false }
         if routePark != park.entityID {
             routePark = nil
@@ -1163,18 +1250,19 @@ struct ForecastsView: View {
         focusedParkID = park.id
         viewport = nil
         showsParkSummaries = false
-        let camera = defaultCamera(park)
-        lastCamera = camera
-        if mapExpanded { expandedCamera = .camera(camera) }
-        else { previewCamera = .camera(camera) }
+        moveMap(to: defaultCamera(park), animated: animated)
     }
 
-    private func cameraChanged(_ context: MapCameraUpdateContext) {
+    private func cameraChanged(_ context: MapCameraUpdateContext, positionedByUser: Bool) {
         lastCamera = context.camera
+        guard cameraFlight == nil else { return }
         viewport = context.region
         showsParkSummaries = context.camera.distance > 22_000
-        guard !showsParkSummaries, !showingRoute else { return }
-        let center = context.camera.centerCoordinate
+        guard positionedByUser, !showsParkSummaries, !showingRoute else { return }
+        focusPark(near: context.camera.centerCoordinate)
+    }
+
+    private func focusPark(near center: CLLocationCoordinate2D) {
         let origin = MKMapPoint(center)
         if let nearest = store.parks.min(by: { MKMapPoint(coordinate($0)).distance(to: origin) < MKMapPoint(coordinate($1)).distance(to: origin) }),
            MKMapPoint(coordinate(nearest)).distance(to: origin) < 2_500, nearest.id != focusedParkID {
@@ -1185,19 +1273,58 @@ struct ForecastsView: View {
 
     private func restorePreviewCamera() {
         guard let park = focus else { return }
-        if let mapRoute, !expandedCamera.positionedByUser {
-            previewCamera = .rect(mapRoute.bounds)
-        } else {
-            previewCamera = .camera(lastCamera ?? defaultCamera(park))
-        }
+        cameraFlight = nil
+        previewCamera = .camera(lastCamera ?? defaultCamera(park))
+    }
+
+    private func fitPreviewRouteAfterClosing() {
+        if !expandedCamera.positionedByUser { fitRouteUnlessPanned() }
     }
 
     private func centerMap(on fix: CLLocation) {
         let camera = MapCamera(centerCoordinate: fix.coordinate, distance: 1_250,
                                heading: lastCamera?.heading ?? 0, pitch: lastCamera?.pitch ?? 0)
-        lastCamera = camera
-        if mapExpanded { expandedCamera = .camera(camera) }
-        else { previewCamera = .camera(camera) }
+        if !showingRoute { focusPark(near: fix.coordinate) }
+        moveMap(to: camera)
+    }
+
+    private func moveMap(to camera: MapCamera, animated: Bool = true) {
+        if animated, !reduceMotion, let lastCamera,
+           abs(lastCamera.centerCoordinate.longitude - camera.centerCoordinate.longitude) <= 180 {
+            cameraFlight = CameraFlight(start: lastCamera, destination: camera, expanded: mapExpanded)
+        } else {
+            setMapPosition(.camera(camera), animated: animated && lastCamera != nil)
+        }
+    }
+
+    private func animateCamera(_ flight: CameraFlight) async {
+        // Annotation updates can interrupt a MapKit keyframe animation. Drive
+        // the camera positions from the timeline so the map can redraw in flight.
+        let timeline = flight.timeline()
+        let start = ContinuousClock.now
+        while !Task.isCancelled, cameraFlight == flight, mapExpanded == flight.expanded {
+            let elapsed = start.duration(to: .now).components
+            let time = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            if time >= timeline.duration {
+                cameraFlight = nil
+                updateMapPosition(.camera(flight.destination))
+                return
+            }
+            updateMapPosition(.camera(timeline.value(time: time)))
+            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+        }
+    }
+
+    private func setMapPosition(_ position: MapCameraPosition, animated: Bool) {
+        cameraFlight = nil
+        withAnimation(animated && !reduceMotion ? .easeInOut(duration: 0.7) : nil) {
+            updateMapPosition(position)
+        }
+    }
+
+    private func updateMapPosition(_ position: MapCameraPosition) {
+        if mapExpanded { expandedCamera = position }
+        else { previewCamera = position }
     }
 
     private func defaultCamera(_ park: ForecastPark) -> MapCamera {
