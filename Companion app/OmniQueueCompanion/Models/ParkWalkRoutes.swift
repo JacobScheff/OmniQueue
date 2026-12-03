@@ -14,6 +14,8 @@ struct ParkWalkRoutes: Decodable, Sendable {
     private struct Edge: Sendable {
         let to: Int
         let meters: Double
+
+        func precedes(_ other: Edge) -> Bool { (meters, to) < (other.meters, other.to) }
     }
 
     struct Snap: Sendable {
@@ -48,7 +50,8 @@ struct ParkWalkRoutes: Decodable, Sendable {
         var indices: [Int64: Int] = [:]
         var coordinates: [CLLocationCoordinate2D] = []
         var restrictedNodes: Set<Int> = []
-        for node in elements where node.type == "node" {
+        // Node indices follow OSM IDs for stable snapping and equal-distance path choices.
+        for node in elements.filter({ $0.type == "node" }).sorted(by: { $0.id < $1.id }) {
             guard let latitude = node.lat, let longitude = node.lon,
                   indices[node.id] == nil else {
                 throw DecodingError.dataCorruptedError(forKey: .elements, in: container,
@@ -193,7 +196,7 @@ struct ParkWalkRoutes: Decodable, Sendable {
             var index = entries.count - 1
             while index > 0 {
                 let parent = (index - 1) / 2
-                guard entries[index].meters < entries[parent].meters else { break }
+                guard entries[index].precedes(entries[parent]) else { break }
                 entries.swapAt(index, parent)
                 index = parent
             }
@@ -208,8 +211,8 @@ struct ParkWalkRoutes: Decodable, Sendable {
             while index * 2 + 1 < entries.count {
                 let left = index * 2 + 1
                 let right = left + 1
-                let child = right < entries.count && entries[right].meters < entries[left].meters ? right : left
-                guard entries[child].meters < entries[index].meters else { break }
+                let child = right < entries.count && entries[right].precedes(entries[left]) ? right : left
+                guard entries[child].precedes(entries[index]) else { break }
                 entries.swapAt(index, child)
                 index = child
             }

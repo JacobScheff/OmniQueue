@@ -68,16 +68,18 @@ struct ForecastMapData {
                                  uniquingKeysWith: { first, _ in first })
     }
 
-    func snapshot(at timestamp: Int?, now: Int) -> WaitSnapshot? {
+    func snapshot(at timestamp: Int?, now: Int, preferForecast: Bool = false) -> WaitSnapshot? {
         guard let timestamp else {
             if let live { return WaitSnapshot(source: .live, readings: live.readings) }
             return day?.latestObservation.flatMap { observations[$0] }
         }
+        if preferForecast, let prediction = predictions[timestamp] { return prediction }
         return timestamp <= now ? observations[timestamp] : predictions[timestamp]
     }
 
-    func rideReading(_ rideID: String, at timestamp: Int?, now: Int) -> (reading: ForecastReading, source: WaitSource)? {
-        if let snapshot = snapshot(at: timestamp, now: now),
+    func rideReading(_ rideID: String, at timestamp: Int?, now: Int,
+                     preferForecast: Bool = false) -> (reading: ForecastReading, source: WaitSource)? {
+        if let snapshot = snapshot(at: timestamp, now: now, preferForecast: preferForecast),
            let reading = snapshot.readings[rideID], reading.isComparable {
             return (reading, snapshot.source)
         }
@@ -93,7 +95,10 @@ struct ForecastMapData {
     private mutating func updateRides() {
         var merged = Dictionary((day?.rides ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for ride in live?.rides ?? [] where merged[ride.id]?.coordinate == nil { merged[ride.id] = ride }
-        rides = merged.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        rides = merged.values.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
     }
 }
 

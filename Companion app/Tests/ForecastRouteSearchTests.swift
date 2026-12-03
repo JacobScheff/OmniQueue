@@ -9,11 +9,66 @@ struct ForecastRouteSearchTests {
         try preservesEveryTiedOrder()
         try searchesRideIndicesBeyondOneWord()
         try matchesExhaustiveSearch()
+        try boundedSearchIsRepeatable()
         try loadsForecastProbabilityFromService()
+        queueEntryUsesOneForecastSnapshot()
         displaysSplitAndOvernightOperatingHours()
         try followsOriginalWalkwayVertices()
         try preparesForecastsForAnUnbundledPark()
+        try usesStableAttractionIndices()
+        try resolvesWalkwayTiesByNodeID()
+        try allowsTheLastRideToFinishAfterClosing()
         print("Forecast route search and input tests passed.")
+    }
+
+    private static func boundedSearchIsRepeatable() throws {
+        let count = 6
+        let rides = (0..<count).map { Search.Ride(duration: 120, preference: 55, required: $0 == 0, completed: false) }
+        let distances = Array(repeating: Array(repeating: 0.0, count: count + 2), count: count + 2)
+        let waits = Array(repeating: Array<Search.Wait?>(repeating: .init(seconds: 0, operatingProbability: 1), count: 15),
+                          count: count)
+        let input = Search.Input(start: 0, queueCutoff: 4_200, leaveBy: 4_200, rides: rides, meters: distances, waits: waits)
+        func schedules(deadline: ContinuousClock.Instant?) throws -> [Search.Option] {
+            var options = try Search.solve(input, deadline: deadline, expansionLimit: 75)
+            var schedules: [Search.Option] = []
+            while let option = options.next() {
+                precondition(option.stops.contains { $0.ride == 0 } && option.stops.count < count)
+                schedules.append(option)
+            }
+            return schedules
+        }
+        let baseline = try schedules(deadline: nil)
+        precondition(!baseline.isEmpty)
+        for seconds in [1, 8, 20] {
+            let repeated = try schedules(deadline: .now + .seconds(seconds))
+            precondition(repeated == baseline)
+        }
+
+        do {
+            _ = try Search.solve(input, deadline: ContinuousClock.now - .seconds(1))
+            fatalError("An expired search should stop immediately")
+        } catch is Search.TimeLimitReached {}
+    }
+
+    private static func queueEntryUsesOneForecastSnapshot() {
+        func reading(_ id: String, _ minutes: Int) -> ForecastReading {
+            ForecastReading(id: id, name: id, status: "OPERATING", wait: .minutes(minutes),
+                            p10: nil, p90: nil, operatingProbability: nil)
+        }
+        let recorded = ForecastFrame(timestamp: 300, source: "observed", rides: [reading("first", 5)])
+        let day = ForecastDay(date: "1970-01-01", state: "recorded", timeline: [300], scheduled: [300],
+                              snapshots: [recorded], latestObservation: 300, defaultStart: 300,
+                              modelAvailable: true, rides: [])
+        let predicted = ForecastFrame(timestamp: 300, source: nil, rides: [reading("first", 15), reading("second", 25)])
+        var data = ForecastMapData()
+        data.updateDay(day, etag: nil)
+        data.updateForecast(WaitForecast(date: day.date, kind: "live", start: 300, modelName: "Fixture",
+                                         snapshots: [predicted]))
+        precondition(data.snapshot(at: 300, now: 300)?.source == .recorded)
+        let atEntry = data.snapshot(at: 300, now: 300, preferForecast: true)
+        precondition(atEntry?.source == .forecast && atEntry?.readings["first"]?.wait == .minutes(15))
+        precondition(atEntry?.readings["second"]?.wait == .minutes(25))
+        precondition(data.rideReading("first", at: 300, now: 300, preferForecast: true)?.reading.wait == .minutes(15))
     }
 
     private static func preservesEveryTiedOrder() throws {
@@ -24,11 +79,15 @@ struct ForecastRouteSearchTests {
         let waits = Array(repeating: Array<Search.Wait?>(repeating: .init(seconds: 0, operatingProbability: 1),
                                                          count: horizon + 1), count: count)
         let distances = Array(repeating: Array(repeating: 0.0, count: count + 2), count: count + 2)
-        var options = try Search.solve(.init(start: 0, leave: horizon * 300, rides: rides, meters: distances,
-                                            waits: waits))
+        var options = try Search.solve(.init(start: 0, queueCutoff: horizon * 300, leaveBy: horizon * 300,
+                                            rides: rides, meters: distances, waits: waits))
         var orders = Set<[Int]>()
+        var previous: [Int]?
         while let option = options.next() {
-            precondition(option.stops.count == count && orders.insert(option.stops.map(\.ride)).inserted)
+            let order = option.stops.map(\.ride)
+            precondition(order.count == count && orders.insert(order).inserted)
+            if let previous { precondition(previous.reversed().lexicographicallyPrecedes(order.reversed())) }
+            previous = order
         }
         precondition(orders.count == 720)
     }
@@ -41,7 +100,8 @@ struct ForecastRouteSearchTests {
         let distances = Array(repeating: Array(repeating: 0.0, count: count + 2), count: count + 2)
         let waits = Array(repeating: [nil, nil, Search.Wait(seconds: 0, operatingProbability: 0.82), nil, nil],
                           count: count)
-        var options = try Search.solve(.init(start: 0, leave: 1200, rides: rides, meters: distances, waits: waits))
+        var options = try Search.solve(.init(start: 0, queueCutoff: 1200, leaveBy: 1200,
+                                            rides: rides, meters: distances, waits: waits))
         let best = options.next()
         precondition(best?.stops.map(\.ride) == [66])
         precondition(best?.stops.first?.join == 600)
@@ -78,19 +138,22 @@ struct ForecastRouteSearchTests {
                                        operatingProbability: [0.6, 0.92, 1][random.next(3)])
                 }
             }
-            let input = Search.Input(start: 0, leave: leave, rides: rides, meters: distances, waits: waits)
-            let expected = exhaustive(input)
-            var result = try Search.solve(input)
-            var orders = Set<[Int]>()
-            while let option = result.next() {
-                precondition(orders.insert(option.stops.map(\.ride)).inserted, "Duplicate order in case \(sample)")
-            }
-            precondition(orders == expected.orders, "Unexpected optimal orders in case \(sample)")
-            if let score = expected.score {
-                precondition(result.score.map { abs($0 - score) < 0.00000001 } == true,
-                             "Unexpected optimal score in case \(sample)")
-            } else {
-                precondition(result.score == nil)
+            for leaveBy in [Int?.some(leave), nil] {
+                let input = Search.Input(start: 0, queueCutoff: leave, leaveBy: leaveBy,
+                                         rides: rides, meters: distances, waits: waits)
+                let expected = exhaustive(input)
+                var result = try Search.solve(input)
+                var orders = Set<[Int]>()
+                while let option = result.next() {
+                    precondition(orders.insert(option.stops.map(\.ride)).inserted, "Duplicate order in case \(sample)")
+                }
+                precondition(orders == expected.orders, "Unexpected optimal orders in case \(sample)")
+                if let score = expected.score {
+                    precondition(result.score.map { abs($0 - score) < 0.00000001 } == true,
+                                 "Unexpected optimal score in case \(sample)")
+                } else {
+                    precondition(result.score == nil)
+                }
             }
         }
     }
@@ -107,7 +170,7 @@ struct ForecastRouteSearchTests {
 
         func visit(_ order: [Int], from: Int, ready: Int, score: Double) {
             let back = input.meters[from][count + 1]
-            guard ready + Int(ceil(back / 1.4)) <= input.leave else { return }
+            if let leaveBy = input.leaveBy, ready + Int(ceil(back / 1.4)) > leaveBy { return }
             if required.isSubset(of: order) {
                 scores[order] = max(scores[order] ?? -.infinity, score - 2 * back / 1000)
             }
@@ -117,7 +180,7 @@ struct ForecastRouteSearchTests {
                 let first = (arrival + 299) / 300
                 guard first < input.waits[ride].count else { continue }
                 for tick in first..<input.waits[ride].count {
-                    guard tick * 300 < input.leave, let wait = input.waits[ride][tick] else { continue }
+                    guard tick * 300 < input.queueCutoff, let wait = input.waits[ride][tick] else { continue }
                     let finish = tick * 300 + wait.seconds + input.rides[ride].duration + 300
                     let nextReady = (finish + 299) / 300 * 300
                     let value = mass == 0 ? 0 : 100 * pow(input.rides[ride].preference, 2) / mass
@@ -210,22 +273,25 @@ struct ForecastRouteSearchTests {
         let forecast = WaitForecast(date: day.date, kind: "live", start: 300, modelName: "Fixture", snapshots: frames)
         let request = ForecastRouteRequest(park: park, day: day, forecast: forecast, rides: rides, catalog: nil,
                                            guest: nil, settings: .init(), requestedStart: 400)
-        let plan = ForecastRoutePlan(request: request)
-        precondition(plan.input.start == 600 && plan.input.leave == 3_600)
+        let plan = try ForecastRoutePlan(request: request)
+        precondition(plan.input.start == 600 && plan.input.leaveBy == 3_900)
         precondition(plan.input.waits[0].prefix(3).allSatisfy { $0 == nil })
         precondition(plan.input.waits[0][3]?.seconds == 600 && plan.input.waits[0][3]?.operatingProbability == 0.84)
-        precondition(plan.missingLocations == 1)
+        let unmapped = plan.attractions.firstIndex { $0.id == "second" }!
+        precondition(!plan.input.meters[plan.origin][unmapped].isFinite)
         var result = try Search.solve(plan.input)
         guard let option = result.next(), let route = PlannerMapRoute(plan: plan, option: option) else {
             fatalError("Missing route from an unbundled park")
         }
         precondition(route.stops.first?.rideID == "first" && route.stops.first?.time == 1_500)
-        precondition(route.legs.isEmpty && route.usesWalkingEstimates)
+        let walk = plan.input.meters[plan.origin][route.stops[0].place]
+        precondition(route.legs.isEmpty && walk.isFinite && walk > 0)
 
         // A priority saved by the old editor still applies. The new editor can
         // save a numeric score and start at a ride that has no forecast.
-        let legacy = Data(#"{"preferences":{"first":{"level":3,"required":true}}}"#.utf8)
+        let legacy = Data(#"{"leave":3600,"preferences":{"first":{"level":3,"required":true}}}"#.utf8)
         var saved = try JSONDecoder().decode(ForecastRouteSettings.self, from: legacy)
+        precondition(saved.departure == .leaveBy && saved.leave == 3_600)
         precondition(saved.preferences["first"]?.priority == 85 && saved.preferences["first"]?.required == true)
         saved.preferences["first"]?.score = 73
         saved.startID = "origin"
@@ -240,9 +306,95 @@ struct ForecastRouteSearchTests {
         precondition(editable.contains { $0.id == origin.id && !$0.forecasted })
         let editedRequest = ForecastRouteRequest(park: park, day: day, forecast: forecast, rides: allRides,
                                                  catalog: nil, guest: nil, settings: restored, requestedStart: 400)
-        let editedPlan = ForecastRoutePlan(request: editedRequest)
+        let editedPlan = try ForecastRoutePlan(request: editedRequest)
         precondition(editedPlan.places[editedPlan.origin].coordinate?.latitude == 28.001)
         precondition(editedPlan.attractions.first?.preference == 73 && editedPlan.attractions.first?.required == true)
         precondition(!editedPlan.attractions.contains { $0.id == origin.id })
+    }
+
+    private static func usesStableAttractionIndices() throws {
+        let park = ForecastPark(slug: "fixture", entityID: "fixture", name: "Fixture", timezone: "GMT",
+                                latitude: 28, longitude: -81)
+        let rides = [
+            ForecastRide(id: "ride-2", name: "Alpine", coordinate: .init(latitude: 28, longitude: -81)),
+            ForecastRide(id: "ride-1", name: "Zephyr", coordinate: .init(latitude: 28, longitude: -81)),
+        ]
+        for order in [rides, Array(rides.reversed())] {
+            let day = ForecastDay(date: "1970-01-01", state: "recorded", timeline: [300], scheduled: [300],
+                                  snapshots: [], latestObservation: nil, defaultStart: 300, modelAvailable: true, rides: order)
+            let frame = ForecastFrame(timestamp: 300, source: nil, rides: order.map {
+                ForecastReading(id: $0.id, name: $0.name, status: "OPERATING", wait: .minutes(2),
+                                p10: nil, p90: .minutes(3), operatingProbability: nil)
+            })
+            let forecast = WaitForecast(date: day.date, kind: "live", start: 300, modelName: "fixture", snapshots: [frame])
+            let plan = try ForecastRoutePlan(request: .init(park: park, day: day, forecast: forecast, rides: order,
+                                                            catalog: nil, guest: nil, settings: .init(), requestedStart: 300))
+            precondition(plan.attractions.map(\.id) == ["ride-1", "ride-2"])
+        }
+    }
+
+    private static func resolvesWalkwayTiesByNodeID() throws {
+        // Exactly representable, symmetric longitudes give the two walking paths identical lengths.
+        let offset = 0.00034332275390625
+        let elements = [
+            #"{"type":"node","id":1,"lat":-0.001,"lon":0}"#,
+            #"{"type":"node","id":2,"lat":0,"lon":-0.00034332275390625}"#,
+            #"{"type":"node","id":3,"lat":0,"lon":0.00034332275390625}"#,
+            #"{"type":"node","id":4,"lat":0.001,"lon":0}"#,
+            #"{"type":"way","id":10,"nodes":[1,3,4]}"#,
+            #"{"type":"way","id":11,"nodes":[1,2,4]}"#,
+        ]
+        for order in [elements, Array(elements.reversed())] {
+            let json = #"{"entrance":1,"elements":["# + order.joined(separator: ",") + "]}"
+            let graph = try JSONDecoder().decode(ParkWalkRoutes.self, from: Data(json.utf8))
+            let start = graph.snap(graph.entrance!)!.node
+            let end = graph.snap(.init(latitude: 0.001, longitude: 0))!.node
+            let midpoint = graph.snap(.init(latitude: 0, longitude: 0))!.node
+            let tree = graph.shortestPaths(from: start, to: [midpoint, end])
+            precondition(graph.path(in: tree, to: midpoint).last?.longitude == -offset)
+            precondition(graph.path(in: tree, to: end).map(\.longitude) == [0, -offset, 0])
+        }
+    }
+
+    private static func allowsTheLastRideToFinishAfterClosing() throws {
+        let closing = 86_400
+        let lastEntry = closing - 300
+        let park = ForecastPark(slug: "fixture", entityID: "fixture", name: "Fixture Park", timezone: "GMT",
+                                latitude: 28, longitude: -81)
+        let rides = [
+            ForecastRide(id: "last", name: "Last queue", coordinate: .init(latitude: 28.0002, longitude: -81)),
+            ForecastRide(id: "closed", name: "After closing", coordinate: .init(latitude: 28, longitude: -81)),
+        ]
+        let day = ForecastDay(date: "1970-01-01", state: "recorded", timeline: [lastEntry], scheduled: [lastEntry],
+                              snapshots: [], latestObservation: nil, defaultStart: lastEntry, modelAvailable: true, rides: rides)
+        let frames = zip([lastEntry, closing], rides).map { tick, ride in
+            ForecastFrame(timestamp: tick, source: nil, rides: [
+                ForecastReading(id: ride.id, name: ride.name, status: "OPERATING", wait: .minutes(55),
+                                p10: nil, p90: .minutes(55), operatingProbability: 1),
+            ])
+        }
+        let forecast = WaitForecast(date: day.date, kind: "live", start: lastEntry, modelName: "Fixture", snapshots: frames)
+        func plan(_ settings: ForecastRouteSettings) throws -> ForecastRoutePlan {
+            try ForecastRoutePlan(request: .init(park: park, day: day, forecast: forecast, rides: rides, catalog: nil,
+                                                 guest: nil, settings: settings, requestedStart: lastEntry - 300))
+        }
+        var settings = ForecastRouteSettings(startID: "last", leave: closing,
+                                             preferences: ["last": .init(required: true)])
+        var fixed = try Search.solve(plan(settings).input)
+        precondition(fixed.next() == nil)
+
+        settings.departureMode = .stayAsLongAsPossible
+        settings = try JSONDecoder().decode(ForecastRouteSettings.self, from: JSONEncoder().encode(settings))
+        precondition(settings.departure == .stayAsLongAsPossible && settings.leave == closing)
+        let late = try plan(settings)
+        precondition(late.input.queueCutoff == closing && late.input.leaveBy == nil)
+        var staying = try Search.solve(late.input)
+        guard let option = staying.next() else { fatalError("Missing the last ride before closing") }
+        precondition(option.stops.map(\.join) == [lastEntry])
+        precondition(option.stops.first?.finish == 90_000 && option.exitTime > 90_000)
+
+        settings.preferences["closed"] = .init(required: true)
+        var afterClosing = try Search.solve(plan(settings).input)
+        precondition(afterClosing.next() == nil)
     }
 }

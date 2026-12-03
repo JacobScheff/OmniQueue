@@ -14,6 +14,7 @@ struct ForecastRideDetail: View {
     let park: ForecastPark
     let data: ForecastMapData?
     let selectedTime: Int?
+    var preferForecast = false
     let now: Int
     let selectTime: (Int) -> Void
     var chartHeight: CGFloat = 235
@@ -22,8 +23,9 @@ struct ForecastRideDetail: View {
 
     var body: some View {
         let recorded = points(data?.day?.snapshots ?? [], include: { $0.timestamp <= now && $0.source == "observed" })
-        let expected = (data?.forecast?.snapshots ?? []).filter {
-            $0.timestamp > now || data?.rideReading(ride.id, at: $0.timestamp, now: now)?.source == .forecast
+        let expected = (data?.forecast?.snapshots ?? []).filter { frame in
+            frame.timestamp > now || data?.rideReading(ride.id, at: frame.timestamp, now: now,
+                                                       preferForecast: preferForecast && frame.timestamp == selectedTime)?.source == .forecast
         }
         let forecast = points(expected)
         let range = points(expected, readingFilter: { $0.p10 != nil && $0.p90 != nil })
@@ -63,7 +65,7 @@ struct ForecastRideDetail: View {
                 .accessibilityAddTraits(.isHeader)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if let value = data?.rideReading(ride.id, at: selectedTime, now: now) {
+            if let value = data?.rideReading(ride.id, at: selectedTime, now: now, preferForecast: preferForecast) {
                 WaitBadge(reading: value.reading, source: value.source, compact: false)
                     .accessibilityLabel("\(value.reading.label), \(value.source.rawValue)")
                     .accessibilityIdentifier("forecast-wait-value")

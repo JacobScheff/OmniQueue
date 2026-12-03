@@ -1,6 +1,6 @@
 import Foundation
 
-/// Exact search on the five-minute decision grid used by Park/planner/dp.py.
+/// Bounded search on the five-minute decision grid used by Park/planner/dp.py.
 enum ForecastRouteSearch {
     static let step = 300
     static let buffer = 300
@@ -13,14 +13,15 @@ enum ForecastRouteSearch {
         let completed: Bool
     }
 
-    struct Wait: Sendable {
+    struct Wait: Sendable, Equatable {
         let seconds: Int
         let operatingProbability: Double
     }
 
     struct Input: Sendable {
         let start: Int
-        let leave: Int
+        let queueCutoff: Int
+        let leaveBy: Int?
         let rides: [Ride]
         // Rides first, then the starting point and exit, in that order.
         let meters: [[Double]]
@@ -28,23 +29,21 @@ enum ForecastRouteSearch {
         let waits: [[Wait?]]
     }
 
-    struct Stop: Sendable {
+    struct Stop: Sendable, Equatable {
         let ride: Int
         let join: Int
         let finish: Int
         let wait: Wait
     }
 
-    struct Option: Sendable {
+    struct Option: Sendable, Equatable {
         let stops: [Stop]
         let exitTime: Int
     }
 
-    struct Progress: Sendable {
-        let fraction: Double
-        let examined: Int
-        let candidate: Option?
-    }
+    struct TimeLimitReached: Error {}
+
+    private struct ExpansionLimitReached: Error {}
 
     // The search alone writes predecessor links. After publication the graph
     // is read-only, and a cursor can cross isolation domains with its graph.
@@ -107,8 +106,16 @@ enum ForecastRouteSearch {
         }
     }
 
-    static func solve(_ input: Input, progress: @escaping (Progress) -> Void = { _ in }) throws -> Options {
-        try Solver(input, progress: progress).run()
+    /// The work limit counts candidate legs across both search phases. An expired
+    /// wall-clock deadline aborts the entire request.
+    static func solve(_ input: Input, deadline: ContinuousClock.Instant? = nil,
+                      expansionLimit: Int = 350_000) throws -> Options {
+        try Solver(input, deadline: deadline, expansionLimit: expansionLimit).run()
+    }
+
+    static func checkDeadline(_ deadline: ContinuousClock.Instant?) throws {
+        try Task.checkCancellation()
+        if let deadline, ContinuousClock.now >= deadline { throw TimeLimitReached() }
     }
 
     private struct Successor {
@@ -188,7 +195,8 @@ enum ForecastRouteSearch {
         let input: Input
         let count: Int
         let horizon: Int
-        let report: (Progress) -> Void
+        let deadline: ContinuousClock.Instant?
+        let expansionLimit: Int
         let walks: [[Walk?]]
         let required: [Int]
         let available: [Int]
@@ -200,16 +208,15 @@ enum ForecastRouteSearch {
         var labels: [State: [Label]] = [:]
         var best = Int64.min
         var terminals: [Options.Path] = []
-        var examined = 0
-        var completedFraction = 0.0
-        var lastUpdate = ContinuousClock.now
+        var expansions = 0
 
-        init(_ input: Input, progress: @escaping (Progress) -> Void) {
+        init(_ input: Input, deadline: ContinuousClock.Instant?, expansionLimit: Int) {
             self.input = input
+            self.deadline = deadline
+            self.expansionLimit = expansionLimit
             let count = input.rides.count
             self.count = count
-            horizon = max(0, (input.leave - input.start) / step)
-            report = progress
+            horizon = max(0, (input.queueCutoff - input.start - 1) / step)
             let walks: [[Walk?]] = input.meters.map { row in
                 row.map { meters in
                     guard meters.isFinite, meters >= 0 else { return nil }
@@ -234,16 +241,18 @@ enum ForecastRouteSearch {
         static func points(_ value: Double) -> Int64 { Int64((value * scale).rounded()) }
 
         func run() throws -> Options {
+            try checkDeadline(deadline)
             let mass = input.rides.reduce(0.0) { $0 + $1.preference * $1.preference }
             entries = Array(repeating: [], count: count)
             bounds = Array(repeating: Array(repeating: nil, count: horizon + 1), count: count)
             for ride in available {
-                try Task.checkCancellation()
+                try checkDeadline(deadline)
                 let preference = input.rides[ride].preference
                 let value = mass > 0 ? 100 * preference * preference / mass : 0
                 prepareEntries(ride: ride, value: value)
             }
-            tickBounds = (0...horizon).map { tick in
+            tickBounds = try (0...horizon).map { tick in
+                try checkDeadline(deadline)
                 let finite = available.filter { bounds[$0][tick] != nil }
                 let byDensity = finite.sorted { a, b in
                     guard let left = bounds[a][tick], let right = bounds[b][tick] else { return a < b }
@@ -260,16 +269,19 @@ enum ForecastRouteSearch {
             let remaining = required.reduce(into: RideSet()) { $0.insert($1) }
             if required.allSatisfy({ bounds[$0][0] != nil }) {
                 let root = Label(last: count, ready: 0, score: 0)
-                try seedIncumbent(root, remaining: remaining)
-                publish(fraction: 0)
-                try visit(root, visited: RideSet(), remaining: remaining, share: 1)
+                do {
+                    try seedIncumbent(root, remaining: remaining)
+                    try visit(root, visited: RideSet(), remaining: remaining)
+                } catch is ExpansionLimitReached {
+                    // Identical inputs examine the same prefix and rank the same feasible routes.
+                }
             }
-            try Task.checkCancellation()
-            publish(fraction: 1)
+            try checkDeadline(deadline)
 
             // Partition by final ride before reconstructing orders. Within
             // each group, every path in the cursor has the same suffix.
             let groups = Dictionary(grouping: terminals, by: { $0.label.last })
+            try checkDeadline(deadline)
             return Options(pending: groups.keys.sorted(by: >).compactMap { groups[$0] },
                            score: best == .min ? nil : Double(best) / Self.scale)
         }
@@ -293,11 +305,12 @@ enum ForecastRouteSearch {
                     fromJoin[tick] = fromJoin[tick + 1]
                 }
                 let join = input.start + tick * step
-                guard join < input.leave, let wait = input.waits[ride][tick],
+                guard join < input.queueCutoff, input.waits[ride].indices.contains(tick),
+                      let wait = input.waits[ride][tick],
                       wait.seconds >= 0, wait.operatingProbability > 0, wait.operatingProbability <= 1 else { continue }
                 let finish = join + wait.seconds + input.rides[ride].duration + buffer
                 let ready = (finish - input.start + step - 1) / step
-                guard input.start + ready * step + exit.seconds <= input.leave else { continue }
+                if let leaveBy = input.leaveBy, input.start + ready * step + exit.seconds > leaveBy { continue }
                 let reward = value * exp(-0.15 * Double(finish - input.start) / 54_000)
                 let score = Self.points(reward + 5 * log(wait.operatingProbability))
                 let entry = Entry(ready: ready, score: score,
@@ -324,7 +337,17 @@ enum ForecastRouteSearch {
         /// time and value. The cheapest leg times also bound how many whole
         /// optional rides can fit, even if every one earned the highest values.
         func upperBound(visited: RideSet, remaining: RideSet, ready: Int) -> Int64? {
-            var ticks = (input.leave - input.start - minimumExitSeconds) / step - ready
+            guard ready <= horizon else { return remaining.isEmpty ? -minimumExitCost : nil }
+            let atTick = tickBounds[ready]
+            var ticks: Int
+            if let leaveBy = input.leaveBy {
+                ticks = (leaveBy - input.start - minimumExitSeconds) / step - ready
+            } else {
+                // Only the final ride can finish after the last queue-entry tick.
+                // Credit the largest remaining minimum leg time to cover that ride.
+                let finalLeg = atTick.byDuration.last { !visited.contains($0) }
+                ticks = horizon - ready + (finalLeg.flatMap { bounds[$0][ready]?.ticks } ?? 0)
+            }
             var requiredScore = -minimumExitCost
             for ride in required where remaining.contains(ride) {
                 guard let bound = bounds[ride][ready] else { return nil }
@@ -332,7 +355,6 @@ enum ForecastRouteSearch {
                 requiredScore += bound.score
             }
             guard ticks >= 0 else { return nil }
-            let atTick = tickBounds[ready]
             var fractionalTime = ticks
             var fractionalScore: Int64 = 0
             for ride in atTick.byDensity where !visited.contains(ride) && !remaining.contains(ride) {
@@ -363,25 +385,18 @@ enum ForecastRouteSearch {
             return requiredScore + min(fractionalScore, wholeScore)
         }
 
-        func publish(fraction: Double) {
-            var candidate: Option?
-            if let path = terminals.first {
-                var label = path.label
-                var stops: [Stop] = []
-                while let edge = label.predecessors.first {
-                    stops.append(edge.stop)
-                    label = edge.label
-                }
-                candidate = Option(stops: stops.reversed(), exitTime: path.exitTime)
-            }
-            report(Progress(fraction: min(fraction, 1), examined: examined, candidate: candidate))
+        private func countExpansion() throws {
+            if expansions.isMultiple(of: 128) { try checkDeadline(deadline) }
+            guard expansions < expansionLimit else { throw ExpansionLimitReached() }
+            expansions += 1
         }
 
         func retain(_ label: Label) {
             guard let exit = walks[label.last][count + 1] else { return }
             let exitTime = input.start + label.ready * step + exit.seconds
             let total = label.score - exit.cost
-            guard exitTime <= input.leave, total >= best else { return }
+            if let leaveBy = input.leaveBy, exitTime > leaveBy { return }
+            guard total >= best else { return }
             if total > best {
                 best = total
                 terminals.removeAll(keepingCapacity: true)
@@ -390,6 +405,7 @@ enum ForecastRouteSearch {
         }
 
         func successors(of label: Label, visited: RideSet) -> [Successor] {
+            guard label.ready <= horizon else { return [] }
             var successors: [Successor] = []
             for ride in tickBounds[label.ready].byDensity where !visited.contains(ride) {
                 guard let walk = walks[label.last][ride],
@@ -402,16 +418,17 @@ enum ForecastRouteSearch {
             return successors
         }
 
-        /// Use a small beam only to establish a good lower bound early. The
-        /// full search still checks every branch that could match or beat it.
+        /// Establish a good feasible route before spending the remaining expansions on exact search.
         func seedIncumbent(_ root: Label, remaining required: RideSet) throws {
             var seeds = [Seed(label: root, visited: RideSet(), remaining: required, estimate: 0)]
             for _ in 0...available.count {
-                try Task.checkCancellation()
+                try checkDeadline(deadline)
                 var next: [Seed] = []
                 for seed in seeds {
+                    try checkDeadline(deadline)
                     if seed.remaining.isEmpty { retain(seed.label) }
                     for leg in successors(of: seed.label, visited: seed.visited) {
+                        try countExpansion()
                         let ride = leg.stop.ride
                         let visited = seed.visited.inserting(ride)
                         let remaining = seed.remaining.removing(ride)
@@ -424,6 +441,7 @@ enum ForecastRouteSearch {
                     }
                 }
                 if next.isEmpty { break }
+                // Swift's stable sort preserves the deterministic successor order on ties.
                 next.sort { $0.estimate > $1.estimate }
                 var seen = Set<State>()
                 seeds = []
@@ -435,30 +453,14 @@ enum ForecastRouteSearch {
             }
         }
 
-        func visit(_ label: Label, visited: RideSet, remaining: RideSet, share: Double) throws {
-            examined += 1
-            if examined.isMultiple(of: 128) {
-                try Task.checkCancellation()
-                if lastUpdate.duration(to: .now) >= .milliseconds(100) {
-                    publish(fraction: completedFraction)
-                    lastUpdate = .now
-                }
-            }
+        func visit(_ label: Label, visited: RideSet, remaining: RideSet) throws {
             guard let ceiling = upperBound(visited: visited, remaining: remaining, ready: label.ready),
-                  best == .min || label.score + ceiling >= best else {
-                completedFraction += share
-                return
-            }
+                  best == .min || label.score + ceiling >= best else { return }
 
             if remaining.isEmpty { retain(label) }
 
-            let successors = successors(of: label, visited: visited)
-            guard !successors.isEmpty else {
-                completedFraction += share
-                return
-            }
-            let branchShare = share / Double(successors.count)
-            for successor in successors {
+            for successor in successors(of: label, visited: visited) {
+                try countExpansion()
                 let ride = successor.stop.ride
                 let edge = Edge(label: label, stop: successor.stop)
                 let ready = successor.ready
@@ -472,15 +474,11 @@ enum ForecastRouteSearch {
                 // different ride orders and must stay in the optimal graph.
                 let frontier = labels[state, default: []]
                 let index = frontier.firstIndex { $0.ready >= ready } ?? frontier.endIndex
-                if index > 0 && frontier[index - 1].score > score {
-                    completedFraction += branchShare
-                    continue
-                }
+                if index > 0 && frontier[index - 1].score > score { continue }
                 if index < frontier.endIndex && frontier[index].ready == ready {
                     let previous = frontier[index]
                     if previous.score >= score {
                         if previous.score == score { previous.predecessors.append(edge) }
-                        completedFraction += branchShare
                         continue
                     }
                 }
@@ -488,7 +486,7 @@ enum ForecastRouteSearch {
                 next.predecessors.append(edge)
                 let later = frontier[index...].firstIndex { $0.ready > ready && $0.score >= score } ?? frontier.endIndex
                 labels[state, default: []].replaceSubrange(index..<later, with: [next])
-                try visit(next, visited: state.visited, remaining: remaining.removing(ride), share: branchShare)
+                try visit(next, visited: state.visited, remaining: remaining.removing(ride))
             }
         }
     }

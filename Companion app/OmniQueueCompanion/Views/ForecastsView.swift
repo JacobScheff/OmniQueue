@@ -10,6 +10,7 @@ struct ForecastsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title) private var parkTitleLineHeight = 36.0
     @ScaledMetric(relativeTo: .subheadline) private var hoursLineHeight = 20.0
@@ -17,7 +18,8 @@ struct ForecastsView: View {
     private let routeBlue = Color(red: 0.16, green: 0.60, blue: 1)
     private let timelineTrackInset = 6.0
     private let mapAttributionClearance = 36.0
-    fileprivate static let routeStroke = StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
+    @State private var routeWidthScale: CGFloat = 1
+    private var routeStroke: StrokeStyle { StrokeStyle(lineWidth: 4 * routeWidthScale, lineCap: .round, lineJoin: .round) }
 
     private struct RideSelection: Identifiable {
         let park: ForecastPark
@@ -50,6 +52,11 @@ struct ForecastsView: View {
         init(_ stop: PlannerMapRoute.Stop) {
             self = stop.rideID.map(Self.ride) ?? .exit
         }
+    }
+
+    private struct WaitTimeSelection {
+        let timestamp: Int
+        var preferForecast = false
     }
 
     private struct CameraFlight: Equatable {
@@ -130,10 +137,11 @@ struct ForecastsView: View {
     @State private var viewport: MKCoordinateRegion?
     @State private var showsParkSummaries = false
     @State private var mapExpanded = false
+    @State private var showsMapPlanningMenu = false
     @State private var aerial = true
     @State private var refreshing = false
     @State private var now = Date()
-    @State private var selectedTime: Int?
+    @State private var waitTimeSelection: WaitTimeSelection?
     @State private var forecastRide: RideSelection?
     @State private var attractionsPark: ForecastPark?
     @State private var showsLightningLaneGuide = false
@@ -144,13 +152,11 @@ struct ForecastsView: View {
     @State private var expandedRouteEditor: RouteEditorSelection?
     @State private var showsSettings = false
     @State private var routeStart = 0
-    @State private var routePaused = false
+    @State private var showsRouteTimeline = false
+    @State private var routeDetailsHeight: CGFloat?
     @AppStorage("omniqueue.forecast.routeSettings") private var routeSettingsData = Data()
     @State private var routeResults: RouteResults?
     @State private var finishedRouteKey: RouteSearchKey?
-    @State private var routeCandidate: RouteCandidate?
-    @State private var routeProgress: ForecastRouteSearch.Progress?
-    @State private var routeError: String?
 
     private struct RouteSearchKey: Equatable {
         let park: String
@@ -189,16 +195,6 @@ struct ForecastsView: View {
         }
     }
 
-    private struct RouteCandidate: Sendable {
-        let plan: ForecastRoutePlan
-        let option: ForecastRouteSearch.Option
-    }
-
-    private enum RouteEvent: Sendable {
-        case progress(ForecastRouteSearch.Progress, ForecastRoutePlan)
-        case results(RouteResults)
-    }
-
     private var focus: ForecastPark? { store.parks.first { $0.id == focusedParkID } ?? store.parks.first }
     private var showingRoute: Bool { routePark != nil && routePark == focus?.entityID }
     private var routeSettings: [String: ForecastRouteSettings] {
@@ -233,7 +229,7 @@ struct ForecastsView: View {
         return settings
     }
     private var routeSearchKey: RouteSearchKey? {
-        guard !routePaused, let request = routeRequest, let data = focusedData else { return nil }
+        guard let request = routeRequest, let data = focusedData else { return nil }
         return RouteSearchKey(park: request.park.id, forecast: data.forecastRevision, rides: request.rides,
                               scheduled: request.day.scheduled, start: request.requestedStart, guest: request.guest,
                               settings: request.settings)
@@ -244,14 +240,8 @@ struct ForecastsView: View {
         return stops.first { RouteStopSelection($0) == selectedRouteStop }?.slot ?? stops.first?.slot
     }
     private var mapRoute: PlannerMapRoute? {
-        guard showingRoute else { return nil }
-        if let routeResults, routeResults.options.indices.contains(routeResults.selected) {
-            return PlannerMapRoute(plan: routeResults.plan, option: routeResults.options[routeResults.selected])
-        }
-        if let routeCandidate {
-            return PlannerMapRoute(plan: routeCandidate.plan, option: routeCandidate.option)
-        }
-        return nil
+        guard showingRoute, let routeResults, routeResults.options.indices.contains(routeResults.selected) else { return nil }
+        return PlannerMapRoute(plan: routeResults.plan, option: routeResults.options[routeResults.selected])
     }
     private var focusedData: ForecastMapData? { focus.flatMap { store.data[$0.id] } }
     private var timelineData: ForecastMapData? {
@@ -259,6 +249,8 @@ struct ForecastsView: View {
         return store.data[forecastRide.park.id]
     }
     private var ticks: [Int] { timelineData?.day?.timeline ?? [] }
+    private var selectedTime: Int? { waitTimeSelection?.timestamp }
+    private var preferForecast: Bool { waitTimeSelection?.preferForecast == true }
     private var nowTick: Int { Int(now.timeIntervalSince1970) / 300 * 300 }
     private var liveIndex: Int { ticks.lastIndex(where: { $0 <= nowTick }) ?? 0 }
     private var index: Int {
@@ -287,11 +279,11 @@ struct ForecastsView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             parkHeader(focus)
                             mapPreview(focus)
-                            planningControls(focus)
+                            if !showingRoute { planningControls(focus) }
                             if let forecastRide, !mapExpanded {
                                 timelineCard(forecastRide.park, compact: false, inspecting: true)
                             } else if showingRoute {
-                                routePanel
+                                routePanel(focus)
                             } else {
                                 waitsPanel(focus)
                             }
@@ -339,16 +331,8 @@ struct ForecastsView: View {
             }
         }
         .task { await initialize() }
-        .onChange(of: mapRoute?.routeNodes) { previous, nodes in
-            if nodes != nil, previous == nil || routeResults != nil { fitRouteUnlessPanned() }
-        }
-        .onChange(of: routeResults != nil) { _, finished in
-            if finished { fitRouteUnlessPanned() }
-        }
-        .onChange(of: previewRouteEditor ?? expandedRouteEditor) { previous, current in
-            guard current == nil, let previous, previous.activeStart != nil, routePark == previous.park.entityID,
-                  previous.initialSettings != savedSettings(for: previous.park) else { return }
-            routePaused = false
+        .onChange(of: mapRoute?.routeNodes) { _, nodes in
+            if nodes != nil { fitRouteUnlessPanned() }
         }
         .task(id: cameraFlight) {
             if let cameraFlight { await animateCamera(cameraFlight) }
@@ -363,7 +347,7 @@ struct ForecastsView: View {
         }
         .onChange(of: ticks) { _, values in
             guard forecastRide == nil, let selectedTime, !values.contains(selectedTime) else { return }
-            self.selectedTime = nil
+            waitTimeSelection = nil
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -496,9 +480,10 @@ struct ForecastsView: View {
 
     private func map(_ park: ForecastPark, expanded: Bool, camera: Binding<MapCameraPosition>) -> some View {
         let inspection = mapExpanded == expanded ? forecastRide : nil
+        let dismissPlanningOnTap = expanded && showsMapPlanningMenu
         let pins = (showsParkSummaries ? store.parks : visibleParks).map { item in
             let data = store.data[item.id]
-            return ParkPins(park: item, snapshot: data?.snapshot(at: selectedTime, now: nowTick), rides: data?.rides ?? [])
+            return ParkPins(park: item, snapshot: waitSnapshot(data), rides: data?.rides ?? [])
         }
         // Constrain MapKit to the card's actual size. Its intrinsic width can
         // otherwise extend under the rounded clipping and cut off attribution.
@@ -512,9 +497,10 @@ struct ForecastsView: View {
                     .safeAreaPadding(.leading, bottomInset > 0 && !landscape ? 6 : 0)
                     .frame(width: geometry.size.width, height: geometry.size.height + bottomInset)
                     .background {
-                        ForecastMapTapObserver(onTap: inspection.map { selection in
-                            { dismissForecastAfterMapTap(selection) }
-                        })
+                        ForecastMapTapObserver(onTap: inspection != nil || dismissPlanningOnTap ? {
+                            if dismissPlanningOnTap { setMapPlanningMenu(false) }
+                            if let inspection { dismissForecastAfterMapTap(inspection) }
+                        } : nil)
                     }
                     .onGeometryChange(for: CGSize.self, of: \.size) { size in
                         if expanded { expandedMapSize = size }
@@ -523,7 +509,7 @@ struct ForecastsView: View {
                     .overlay {
                         if let mapRoute, mapExpanded == expanded,
                            scenePhase == .active, !reduceMotion {
-                            RouteDirectionLights(route: mapRoute, proxy: proxy)
+                            RouteDirectionLights(route: mapRoute, proxy: proxy, stroke: routeStroke)
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
                         }
@@ -531,7 +517,7 @@ struct ForecastsView: View {
             }
             .ignoresSafeArea(.container, edges: expanded ? .bottom : [])
             .overlay(alignment: .top) {
-                mapToolbar(park, expanded: expanded, landscape: landscape)
+                mapToolbar(park, expanded: expanded)
             }
             .overlay(alignment: .bottomTrailing) {
                 Group {
@@ -548,10 +534,12 @@ struct ForecastsView: View {
         }
     }
 
-    private func mapToolbar(_ park: ForecastPark, expanded: Bool, landscape: Bool) -> some View {
-        let spacing = 8.0
-        return HStack(spacing: spacing) {
-            Button { aerial.toggle() } label: {
+    private func mapToolbar(_ park: ForecastPark, expanded: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                setMapPlanningMenu(false)
+                aerial.toggle()
+            } label: {
                 control(aerial ? "Street map" : "Aerial map", icon: aerial ? "map" : "globe.americas")
             }
             locationMenu(park)
@@ -561,6 +549,7 @@ struct ForecastsView: View {
             Spacer(minLength: 4)
             Button {
                 if expanded {
+                    setMapPlanningMenu(false)
                     restorePreviewCamera()
                     mapExpanded = false
                 } else {
@@ -572,20 +561,6 @@ struct ForecastsView: View {
             }
         }
         .buttonStyle(.plain)
-        .frame(minHeight: landscape ? 48 : 44)
-        .overlay {
-            if landscape {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: spacing) { planningButtons(park, overMap: true) }
-                    HStack(spacing: spacing) { planningButtons(park, overMap: true) }
-                        .labelStyle(.iconOnly)
-                        .frame(maxWidth: 120)
-                }
-                .frame(maxWidth: 360)
-                // Reserve equal space on both sides so the pair stays centered.
-                .padding(.horizontal, 3 * (44 + spacing))
-            }
-        }
         .padding(10)
     }
 
@@ -601,52 +576,123 @@ struct ForecastsView: View {
     private func expandedMapDock(_ park: ForecastPark, inspection: RideSelection?,
                                  landscape: Bool, bottomInset: CGFloat) -> some View {
         VStack(alignment: .trailing, spacing: 8) {
-            if let inspection { rideForecastPopup(inspection, expanded: true) }
-            if !landscape { planningControls(park, overMap: true) }
-            if let inspection {
-                timelineCard(inspection.park, compact: true, inspecting: true)
-            } else if showingRoute {
-                routePanel
-            } else {
-                timelineCard(park, compact: true)
+            if landscape, inspection == nil, !showingRoute {
+                mapPlanningMenu(park)
+                    .padding(.trailing, 12)
             }
+            VStack(alignment: .trailing, spacing: 8) {
+                if let inspection {
+                    rideForecastPopup(inspection, expanded: true)
+                    timelineCard(inspection.park, compact: true, inspecting: true)
+                } else if showingRoute {
+                    routePanel(park, overMap: true, landscape: landscape)
+                    if showsRouteTimeline { timelineCard(park, compact: true) }
+                } else {
+                    if !landscape { mapPlanningMenu(park) }
+                    timelineCard(park, compact: true)
+                }
+            }
+            .frame(maxWidth: 440)
+            // Keep MapKit’s attribution below the dock in portrait and beside it in landscape.
+            .padding(.horizontal, landscape ? 108 : 12)
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: 440)
-        // Keep MapKit’s attribution below the dock in portrait and beside it in landscape.
-        .padding(.horizontal, landscape ? 108 : 12)
         .padding(.bottom, landscape ? 4 : mapAttributionClearance + bottomInset)
-        .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
             expandedDockHeight = height
             if inspection == nil { fitRouteUnlessPanned() }
         }
     }
 
-    private func planningControls(_ park: ForecastPark, overMap: Bool = false) -> some View {
+    private func planningControls(_ park: ForecastPark) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { planningButtons(park, overMap: overMap) }
-            VStack(spacing: 8) { planningButtons(park, overMap: overMap) }
+            HStack(spacing: 8) { planningButtons(park) }
+            VStack(spacing: 8) { planningButtons(park) }
+        }
+    }
+
+    private func mapPlanningMenu(_ park: ForecastPark) -> some View {
+        let hiddenOffset: CGFloat = showsMapPlanningMenu ? 0 : (layoutDirection == .leftToRight ? 1 : -1)
+        let toggleSpacing: CGFloat = 8
+        return HStack(alignment: .bottom, spacing: toggleSpacing) {
+            HStack(spacing: 8) {
+                mapPlanningAction(park, section: .visit)
+                mapPlanningAction(park, section: .rides)
+                    .offset(x: 28 * hiddenOffset)
+            }
+            .padding(toggleSpacing)
+            .visualEffect { content, geometry in
+                content.offset(x: geometry.size.width * hiddenOffset)
+            }
+            .mask {
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(stops: [
+                        .init(color: .white, location: 0),
+                        .init(color: .white.opacity(0.85), location: 0.25),
+                        .init(color: .white.opacity(0.15), location: 0.75),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .leading, endPoint: .trailing)
+                    // The clear edge stays at the toggle. The fade retreats into the gap as the buttons settle.
+                    .frame(width: showsMapPlanningMenu ? toggleSpacing : 68)
+                }
+            }
+            .padding(-toggleSpacing)
+            .allowsHitTesting(showsMapPlanningMenu)
+            .accessibilityHidden(!showsMapPlanningMenu)
+            .accessibilityAction(.escape) { setMapPlanningMenu(false) }
+            Button {
+                setMapPlanningMenu(!showsMapPlanningMenu)
+            } label: {
+                control(showsMapPlanningMenu ? "Close route planning" : "Show route planning",
+                        icon: showsMapPlanningMenu ? "xmark" : "point.topleft.down.to.point.bottomright.curvepath")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("map-planning-menu")
+            .zIndex(1)
+        }
+        .frame(maxWidth: 360, alignment: .trailing)
+    }
+
+    @ViewBuilder
+    private func mapPlanningAction(_ park: ForecastPark, section: ForecastRouteEditor.SectionTab) -> some View {
+        let button = planningButton(park, section: section, overMap: true)
+            .environment(\.colorScheme, aerial ? .dark : colorScheme)
+        if #available(iOS 26.0, *), !reduceTransparency {
+            GlassEffectContainer { button }
+        } else {
+            button
         }
     }
 
     @ViewBuilder
-    private func planningButtons(_ park: ForecastPark, overMap: Bool) -> some View {
-        Button {
-            openRouteEditor(for: park, section: .visit)
-        } label: {
-            Label(showingRoute ? "Edit Route" : "Plan Route",
-                  systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-        }
-        .buttonStyle(MapPlanningButtonStyle(tint: Color(red: 0.89, green: 0.43, blue: 0.18), overMap: overMap))
-        .accessibilityIdentifier("map-plan-route")
+    private func planningButtons(_ park: ForecastPark) -> some View {
+        planningButton(park, section: .visit, overMap: false)
+        planningButton(park, section: .rides, overMap: false)
+    }
 
-        Button {
-            openRouteEditor(for: park, section: .rides)
+    private func planningButton(_ park: ForecastPark, section: ForecastRouteEditor.SectionTab, overMap: Bool) -> some View {
+        let isVisit = section == .visit
+        let title = isVisit && showingRoute ? "Edit Route" : section.rawValue
+        let icon = isVisit ? "point.topleft.down.to.point.bottomright.curvepath" : "star"
+        let tint = isVisit ? Color(red: 0.89, green: 0.43, blue: 0.18) : Color(red: 0.27, green: 0.55, blue: 0.87)
+        return Button {
+            openRouteEditor(for: park, section: section)
         } label: {
-            Label("Ride priorities", systemImage: "star")
+            Label(title, systemImage: icon)
         }
-        .buttonStyle(MapPlanningButtonStyle(tint: Color(red: 0.27, green: 0.55, blue: 0.87), overMap: overMap))
-        .accessibilityIdentifier("map-ride-priorities")
+        .buttonStyle(MapPlanningButtonStyle(tint: tint, overMap: overMap))
+        .accessibilityIdentifier(isVisit ? "map-plan-route" : "map-ride-priorities")
+    }
+
+    private func setMapPlanningMenu(_ visible: Bool) {
+        guard showsMapPlanningMenu != visible else { return }
+        let slide: Animation = visible
+            ? .timingCurve(0.38, 0, 0.18, 1, duration: 0.54)
+            : .timingCurve(0.82, 0, 0.62, 1, duration: 0.54)
+        withAnimation(reduceMotion ? nil : slide) {
+            showsMapPlanningMenu = visible
+        }
     }
 
     private func expandMap(_ park: ForecastPark) {
@@ -661,17 +707,18 @@ struct ForecastsView: View {
         let itinerary = mapRoute
         let scheduledRideIDs = Set(itinerary?.stops.compactMap(\.rideID) ?? [])
         let titleIDs = routeTitleIDs(itinerary?.pins ?? [], proxy: proxy)
+        let parkSnapshot = pins.first { $0.park.id == park.id }?.snapshot
         return Map(position: camera, interactionModes: .all) {
             if let itinerary {
                 ForEach(itinerary.legs) { leg in
                     MapPolyline(coordinates: leg.coordinates)
                         .stroke(Color(red: 0.06, green: 0.11, blue: 0.22),
-                                style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
+                                style: StrokeStyle(lineWidth: 7 * routeWidthScale, lineCap: .round, lineJoin: .round))
                         .mapOverlayLevel(level: .aboveLabels)
                 }
                 ForEach(itinerary.legs) { leg in
                     MapPolyline(coordinates: leg.coordinates)
-                        .stroke(routeBlue, style: Self.routeStroke)
+                        .stroke(routeBlue, style: routeStroke)
                         .mapOverlayLevel(level: .aboveLabels)
                 }
                 Annotation("Starting point", coordinate: itinerary.origin, anchor: .top) {
@@ -685,7 +732,7 @@ struct ForecastsView: View {
                 if !showsParkSummaries {
                     ForEach(itinerary.pins) { pin in
                         Annotation(pin.stop.label, coordinate: pin.coordinate) {
-                            routeRideMarker(pin.stop, park: park)
+                            routeRideMarker(pin.stop, park: park, snapshot: parkSnapshot)
                         }
                         .annotationTitles(titleIDs.contains(pin.id) ? .visible : .hidden)
                     }
@@ -729,6 +776,8 @@ struct ForecastsView: View {
         }
         .onMapCameraChange(frequency: .continuous) { context in
             guard mapExpanded == expanded else { return }
+            if expanded, camera.wrappedValue.positionedByUser { setMapPlanningMenu(false) }
+            updateRouteWidth(proxy: proxy, size: expanded ? expandedMapSize : previewMapSize)
             lastCamera = context.camera
             if location.authorized, location.mapHeading != context.camera.heading {
                 location.mapHeading = context.camera.heading
@@ -740,6 +789,20 @@ struct ForecastsView: View {
         .accessibilityLabel("Park wait map")
     }
 
+    private func updateRouteWidth(proxy: MapProxy, size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let sampleWidth: CGFloat = 24
+        guard let left = proxy.convert(CGPoint(x: center.x - sampleWidth / 2, y: center.y), from: .local),
+              let right = proxy.convert(CGPoint(x: center.x + sampleWidth / 2, y: center.y), from: .local) else { return }
+        let metersPerPoint = MKMapPoint(left).distance(to: MKMapPoint(right)) / sampleWidth
+        guard metersPerPoint > 0, metersPerPoint.isFinite else { return }
+        // Keep the close-up width, then follow the map scale down to a legible one-point line.
+        let scale = min(1, max(0.25, 1.5 / metersPerPoint))
+        let rounded = (scale * 16).rounded() / 16
+        if rounded != routeWidthScale { routeWidthScale = rounded }
+    }
+
     private func showRoute(for park: ForecastPark, start: Int?) {
         if focus?.id != park.id { jump(to: park) }
         forecastRide = nil
@@ -747,72 +810,47 @@ struct ForecastsView: View {
         let nextStart = max(start ?? current, current)
         if routePark != park.entityID || routeStart != nextStart {
             selectedRouteStop = nil
+            showsRouteTimeline = false
         }
         routeStart = nextStart
         routePark = park.entityID
-        routePaused = false
     }
 
     private func hideRoute() {
         routePark = nil
-        routePaused = false
+        showsRouteTimeline = false
         selectedRouteStop = nil
         routeResults = nil
-        routeCandidate = nil
+        finishedRouteKey = nil
     }
 
     private func buildRoute(_ key: RouteSearchKey?) async {
         guard !Task.isCancelled, key == routeSearchKey else { return }
-        if key == finishedRouteKey, routeResults != nil { return }
+        if let key, key == finishedRouteKey { return }
         routeResults = nil
-        routeError = nil
-        routeProgress = nil
-        if !routePaused { routeCandidate = nil }
+        finishedRouteKey = nil
         guard let key, let request = routeRequest else { return }
         let step = ForecastRouteSearch.step
-        guard request.leave > (request.start + step - 1) / step * step else {
-            routeError = "There’s no forecast time left in this visit window."
+        let firstQueueEntry = (request.start + step - 1) / step * step
+        guard let latestQueueEntry = request.latestQueueEntry, firstQueueEntry <= latestQueueEntry,
+              request.leaveBy(for: request.settings).map({ firstQueueEntry < $0 }) ?? true else {
+            finishedRouteKey = key
             return
         }
-        routeProgress = .init(fraction: 0, examined: 0, candidate: nil)
-        let events = AsyncThrowingStream<RouteEvent, Error>(bufferingPolicy: .bufferingNewest(1)) { updates in
-            let worker = Task.detached(priority: .userInitiated) {
-                do {
-                    let plan = ForecastRoutePlan(request: request)
-                    try Task.checkCancellation()
-                    let options = try ForecastRouteSearch.solve(plan.input) { progress in
-                        updates.yield(.progress(progress, plan))
-                    }
-                    try Task.checkCancellation()
-                    updates.yield(.results(RouteResults(plan: plan, cursor: options)))
-                    updates.finish()
-                } catch {
-                    updates.finish(throwing: error)
-                }
-            }
-            updates.onTermination = { _ in worker.cancel() }
+        let deadline = ContinuousClock.now + .seconds(8)
+        let worker = Task.detached(priority: .userInitiated) {
+            let plan = try ForecastRoutePlan(request: request, deadline: deadline)
+            let options = try ForecastRouteSearch.solve(plan.input, deadline: deadline)
+            return RouteResults(plan: plan, cursor: options)
         }
-        do {
-            for try await event in events {
-                guard !Task.isCancelled, key == routeSearchKey else { return }
-                switch event {
-                case .progress(let progress, let plan):
-                    routeProgress = progress
-                    if let candidate = progress.candidate {
-                        routeCandidate = RouteCandidate(plan: plan, option: candidate)
-                    }
-                case .results(let results):
-                    routeResults = results
-                    finishedRouteKey = key
-                    routeCandidate = nil
-                    routeProgress = nil
-                }
-            }
-        } catch {
-            guard !Task.isCancelled, key == routeSearchKey else { return }
-            routeProgress = nil
-            routeError = "The route couldn’t be calculated."
+        let results = await withTaskCancellationHandler {
+            try? await worker.value
+        } onCancel: {
+            worker.cancel()
         }
+        guard !Task.isCancelled, key == routeSearchKey else { return }
+        routeResults = results
+        finishedRouteKey = key
     }
 
     private func fitRouteUnlessPanned() {
@@ -863,20 +901,22 @@ struct ForecastsView: View {
         return visible
     }
 
-    private func selectRouteStop(_ stop: PlannerMapRoute.Stop, park: ForecastPark) {
+    private func selectRouteStop(_ stop: PlannerMapRoute.Stop, park: ForecastPark, center: Bool = true) {
         selectedRouteStop = RouteStopSelection(stop)
-        guard let coordinate = mapRoute?.pins.first(where: { $0.stop.slot == stop.slot })?.coordinate else { return }
+        if stop.rideID != nil { waitTimeSelection = WaitTimeSelection(timestamp: stop.time, preferForecast: true) }
+        guard center, let coordinate = mapRoute?.pins.first(where: { $0.stop.slot == stop.slot })?.coordinate else { return }
         let current = lastCamera ?? defaultCamera(park)
         let camera = MapCamera(centerCoordinate: coordinate, distance: min(current.distance, 1_000),
                                heading: current.heading, pitch: current.pitch)
         moveMap(to: camera)
     }
 
-    private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark) -> some View {
+    private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark, snapshot: WaitSnapshot?) -> some View {
         let isSelected = stop.slot == highlightedRouteSlot
+        let reading = stop.rideID.flatMap { snapshot?.readings[$0] }.flatMap { $0.isComparable ? $0 : nil }
         return Button {
             let alreadyHighlighted = stop.slot == highlightedRouteSlot
-            if !alreadyHighlighted || stop.rideID == nil { selectRouteStop(stop, park: park) }
+            selectRouteStop(stop, park: park, center: !alreadyHighlighted || stop.rideID == nil)
             if alreadyHighlighted || forecastRide != nil, let rideID = stop.rideID {
                 let ride = store.data[park.id]?.rides.first { $0.id == rideID }
                     ?? ForecastRide(id: rideID, name: stop.label, coordinate: nil)
@@ -890,9 +930,9 @@ struct ForecastsView: View {
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
                     .background(Color(red: 0.13, green: 0.25, blue: 0.46), in: Capsule())
-                if let reading = stop.reading {
-                    WaitBadge(reading: reading, source: .forecast, compact: true)
-                } else {
+                if let reading, let snapshot {
+                    WaitBadge(reading: reading, source: snapshot.source, compact: true)
+                } else if stop.rideID == nil {
                     Image(systemName: "door.left.hand.open")
                         .font(.caption2)
                         .padding(4)
@@ -911,79 +951,119 @@ struct ForecastsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(MapAnnotationTapStyle())
-        .accessibilityLabel("Stop \(stop.slot + 1), \(stop.label)\(stop.reading.map { ", forecast " + $0.label } ?? "")")
+        .accessibilityLabel("Stop \(stop.slot + 1), \(stop.label)\(reading.map { ", " + $0.label } ?? "")")
         .accessibilityHint(stop.rideID != nil && (isSelected || forecastRide != nil)
                            ? "Opens this ride’s forecast" : "Highlights and centers this stop on the map")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("map-route-stop-\(stop.slot)")
     }
 
-    private var routePanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Your route").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if mapRoute != nil {
-                    routePanelButton("Fit route", systemImage: "scope", action: fitRoute)
-                }
-                routePanelButton("Hide route", systemImage: "xmark", action: hideRoute)
-            }
-            .buttonStyle(.borderless)
-            if let request = routeRequest {
-                if routePaused {
-                    Text("Route search stopped").font(.headline)
-                    Button("Search again", systemImage: "play") { routePaused = false }
-                } else if let results = routeResults {
-                    if results.options.isEmpty {
-                        Text("No route fits this visit window").font(.headline)
-                        let required = results.plan.attractions.filter { $0.required && !$0.completed }
-                        if !required.isEmpty {
-                            Text("Required stops \(required.map(\.name).joined(separator: ", "))")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        routeOptionPicker(results)
-                        routeSchedule(plan: results.plan, option: results.options[results.selected], park: request.park)
+    @ViewBuilder
+    private func routePanel(_ park: ForecastPark, overMap: Bool = false, landscape: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: overMap ? 22 : 18)
+        let route = mapRoute
+        let panel = VStack(alignment: .leading, spacing: overMap ? 4 : 8) {
+            routePanelHeader(park, route: route, overMap: overMap)
+            if let route {
+                if overMap {
+                    if !showsRouteTimeline { routeWaitTime(park) }
+                    let limit: CGFloat = landscape ? 116 : 230
+                    ScrollView {
+                        routeSchedule(route, park: park, overMap: true)
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { routeDetailsHeight = $0 }
                     }
-                    if results.plan.missingLocations > 0 {
-                        Text("\(results.plan.missingLocations) forecast attractions are missing map locations.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                } else if let routeError {
-                    Text(routeError).font(.footnote)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: min(routeDetailsHeight ?? limit, limit))
                 } else {
-                    Text("Optimizing route on this device").font(.subheadline)
-                    ProgressView(value: routeProgress.flatMap { $0.fraction >= 0.005 ? min($0.fraction, 0.99) : nil })
-                        .progressViewStyle(.linear)
-                        .accessibilityLabel("Route search progress")
-                    Text("\(routeProgress?.examined ?? 0, format: .number) states checked")
-                        .font(.caption)
-                        .monospacedDigit()
+                    routeWaitTime(park)
+                    routeSchedule(route, park: park, overMap: false)
+                }
+                if !route.legs.isEmpty {
+                    Link("© OpenStreetMap contributors", destination: AppLinks.openStreetMapCopyright)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Button("Stop search", role: .cancel) { routePaused = true }
-                        .font(.footnote)
-                }
-                if let candidate = routeCandidate {
-                    Text("Best route found so far").font(.caption.weight(.semibold))
-                    routeSchedule(plan: candidate.plan, option: candidate.option, park: request.park)
-                }
-            } else if let park = focus {
-                if store.requests[park.id] != nil || refreshing {
-                    ProgressView("Loading wait forecasts")
-                } else {
-                    Text(dataStatus(park) ?? "No wait forecast is available for route planning.")
-                        .font(.footnote)
-                    Button("Refresh forecasts", systemImage: "arrow.clockwise") {
-                        Task { await refresh() }
-                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.regularMaterial, in: .rect(cornerRadius: 18))
+        .padding(.horizontal, 12)
+        .padding(.vertical, overMap ? 6 : 12)
+
+        if #available(iOS 26.0, *), overMap, !reduceTransparency {
+            panel.glassEffect(.regular, in: shape)
+                .environment(\.colorScheme, aerial ? .dark : colorScheme)
+        } else if overMap, reduceTransparency {
+            panel.background(Color(.secondarySystemGroupedBackground), in: shape)
+        } else {
+            panel.background(.regularMaterial, in: shape)
+        }
+    }
+
+    private func routePanelHeader(_ park: ForecastPark, route: PlannerMapRoute?, overMap: Bool) -> some View {
+        HStack(spacing: 4) {
+            if let route, let exit = route.stops.last {
+                let rideCount = route.stops.count - 1
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(rideCount == 1 ? "1 ride" : "\(rideCount) rides")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Exit at \(park.clock(exit.time))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            } else if let key = routeSearchKey, key != finishedRouteKey {
+                ProgressView().controlSize(.small).accessibilityLabel("Planning route")
+            } else if store.requests[park.id] != nil || refreshing {
+                ProgressView().controlSize(.small).accessibilityLabel("Loading forecasts")
+            } else {
+                Text("No route available").font(.subheadline.weight(.semibold))
+            }
+            Spacer(minLength: 0)
+            if route != nil { routePanelButton("Fit route", systemImage: "scope", action: fitRoute) }
+            Menu {
+                Button("Edit Route", systemImage: "pencil") { openRouteEditor(for: park, section: .visit) }
+                    .accessibilityIdentifier("map-plan-route")
+                if overMap {
+                    Button(showsRouteTimeline ? "Hide wait timeline" : "Show wait timeline", systemImage: "clock") {
+                        showsRouteTimeline.toggle()
+                    }
+                }
+                if let results = routeResults, results.selected > 0 || results.hasNext {
+                    Menu("Other routes", systemImage: "arrow.left.arrow.right") {
+                        Button("Previous route", systemImage: "chevron.left") {
+                            selectedRouteStop = nil
+                            routeResults?.selected -= 1
+                        }
+                        .disabled(results.selected == 0)
+                        Button("Next route", systemImage: "chevron.right") {
+                            selectedRouteStop = nil
+                            routeResults?.selectNext()
+                        }
+                        .disabled(!results.hasNext)
+                    }
+                }
+                if routeRequest == nil {
+                    Button("Refresh forecasts", systemImage: "arrow.clockwise") { Task { await refresh() } }
+                }
+                Button("Hide route", systemImage: "xmark", action: hideRoute)
+            } label: {
+                Label("Route actions", systemImage: "ellipsis")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func routeWaitTime(_ park: ForecastPark) -> some View {
+        if let selectedTime {
+            Text("Waits at \(park.clock(selectedTime))")
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("route-wait-time")
+        }
     }
 
     private func routePanelButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
@@ -995,121 +1075,41 @@ struct ForecastsView: View {
         }
     }
 
-    private func routeSchedule(plan: ForecastRoutePlan, option: ForecastRouteSearch.Option, park: ForecastPark) -> some View {
+    private func routeSchedule(_ route: PlannerMapRoute, park: ForecastPark, overMap: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(option.stops.count) rides · Exit at \(park.clock(option.exitTime))")
-                .font(.subheadline.weight(.semibold))
-            Text("Start at \(park.clock(plan.input.start)) · Waits forecast at queue entry")
+            Text("Start at \(park.clock(route.startTime))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if option.stops.isEmpty {
-                Text("No attractions scheduled.").font(.footnote)
-            }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(routeStops) { stop in routeStopCard(stop, park: park) }
+                    HStack(alignment: .top, spacing: 8) {
+                        ForEach(route.stops) { stop in routeStopCard(stop, park: park, overMap: overMap) }
                     }
                 }
                 .onChange(of: highlightedRouteSlot, initial: true) { _, slot in
                     if let slot { proxy.scrollTo(slot) }
                 }
             }
-            let walkingEstimate = mapRoute?.usesWalkingEstimates == true
-            let durationEstimate = option.stops.contains { plan.attractions[$0.ride].catalogRide == nil }
-            if walkingEstimate || durationEstimate {
-                DisclosureGroup("Route estimates") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if walkingEstimate { Text("Walking times include estimates where mapped walkways are unavailable.") }
-                        if durationEstimate { Text("Rides without a listed duration are estimated at 5 minutes.") }
-                    }
-                    .padding(.top, 4)
-                    .foregroundStyle(.secondary)
-                }
-                .font(.caption)
-            }
-            if mapRoute?.legs.isEmpty == false {
-                Link("Walkways © OpenStreetMap contributors", destination: AppLinks.openStreetMapCopyright)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
-    @ViewBuilder
-    private func routeOptionPicker(_ results: RouteResults) -> some View {
-        if results.options.count > 1 || results.following != nil {
-            HStack {
-                Button {
-                    selectedRouteStop = nil
-                    routeResults?.selected -= 1
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(Color(.secondarySystemGroupedBackground), in: Circle())
-                }
-                .disabled(results.selected == 0)
-                .accessibilityLabel("Previous route")
-                Spacer()
-                VStack(spacing: 2) {
-                    Text("Equally good routes").font(.caption).foregroundStyle(.secondary)
-                    if results.following == nil {
-                        Text("Option \(results.selected + 1) of \(results.options.count)")
-                    } else {
-                        Text("Option \(results.selected + 1)")
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
-                .accessibilityElement(children: .combine)
-                Spacer()
-                Button {
-                    selectedRouteStop = nil
-                    routeResults?.selectNext()
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(Color(.secondarySystemGroupedBackground), in: Circle())
-                }
-                .disabled(!results.hasNext)
-                .accessibilityLabel("Next route")
-            }
-        }
-    }
-
-    private func routeStopCard(_ stop: PlannerMapRoute.Stop, park: ForecastPark) -> some View {
+    private func routeStopCard(_ stop: PlannerMapRoute.Stop, park: ForecastPark, overMap: Bool) -> some View {
         let isSelected = stop.slot == highlightedRouteSlot
         return Button { selectRouteStop(stop, park: park) } label: {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Text("Stop \(stop.slot + 1) · \(park.clock(stop.time))")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 2)
-                    if stop.required {
-                        Image(systemName: "star.fill")
-                            .font(.caption2)
-                            .accessibilityLabel("Must-do")
-                    }
-                }
+                Text("Stop \(stop.slot + 1) · \(park.clock(stop.time))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 Text(stop.label)
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2...)
+                    .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
-                if let reading = stop.reading {
-                    Label(reading.label, systemImage: "clock")
-                        .font(.caption.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                if let risk = stop.wait?.operatingProbability, risk < 0.9 {
-                    Text("\(risk.formatted(.percent.precision(.fractionLength(0)))) operating")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
             .frame(width: stopCardWidth, alignment: .leading)
             .padding(9)
-            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
+            .background(overMap ? Color.primary.opacity(0.08) : Color(.secondarySystemGroupedBackground),
+                        in: .rect(cornerRadius: 12))
             .overlay {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 12).strokeBorder(routeBlue, lineWidth: 1.5)
@@ -1124,6 +1124,7 @@ struct ForecastsView: View {
 
     private func openRouteEditor(for park: ForecastPark, section: ForecastRouteEditor.SectionTab,
                                  ride: ForecastRide? = nil) {
+        setMapPlanningMenu(false)
         let settings = savedSettings(for: park)
         let activeStart = routePark == park.entityID ? routeStart : nil
         let timelineParkID = forecastRide?.park.id ?? focus?.id
@@ -1204,7 +1205,11 @@ struct ForecastsView: View {
 
     @ViewBuilder
     private func control(_ title: String, icon: String) -> some View {
-        let label = Label(title, systemImage: icon)
+        let label = Label {
+            Text(title)
+        } icon: {
+            Image(systemName: icon).contentTransition(.identity)
+        }
             .labelStyle(.iconOnly)
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(.primary)
@@ -1337,9 +1342,13 @@ struct ForecastsView: View {
     }
 
     private var timelineLabel: String {
-        if let source = timelineData?.snapshot(at: selectedTime, now: nowTick)?.source { return source.rawValue }
+        if let source = waitSnapshot(timelineData)?.source { return source.rawValue }
         if selectedTime == nil { return "Live waits" }
-        return isForecast ? "No forecast" : "No observation"
+        return isForecast || preferForecast ? "No forecast" : "No observation"
+    }
+
+    private func waitSnapshot(_ data: ForecastMapData?) -> WaitSnapshot? {
+        data?.snapshot(at: selectedTime, now: nowTick, preferForecast: preferForecast)
     }
 
     private func dataStatus(_ park: ForecastPark) -> String? {
@@ -1357,7 +1366,7 @@ struct ForecastsView: View {
     private func attractions(_ park: ForecastPark) -> some View {
         let data = store.data[park.id]
         let rides = (data?.rides ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-        let snapshot = data?.snapshot(at: selectedTime, now: nowTick)
+        let snapshot = waitSnapshot(data)
         return NavigationStack {
             List {
                 Section(park.name) {
@@ -1409,13 +1418,15 @@ struct ForecastsView: View {
 
     private func forecastChart(_ selection: RideSelection, height: CGFloat = 235, dismiss: (() -> Void)? = nil) -> some View {
         ForecastRideDetail(ride: selection.ride, park: selection.park, data: store.data[selection.park.id],
-                           selectedTime: selectedTime, now: nowTick, selectTime: inspectTime, chartHeight: height,
+                           selectedTime: selectedTime, preferForecast: preferForecast, now: nowTick,
+                           selectTime: inspectTime, chartHeight: height,
                            dismiss: dismiss, editPriority: dismiss == nil ? nil : {
             openRouteEditor(for: selection.park, section: .rides, ride: selection.ride)
         })
     }
 
     private func showRideForecast(_ ride: ForecastRide, park: ForecastPark) {
+        setMapPlanningMenu(false)
         forecastRide = RideSelection(park: park, ride: ride)
     }
 
@@ -1442,26 +1453,28 @@ struct ForecastsView: View {
         now = Date()
         if showingRoute {
             routeStart = max(routeStart, Int(now.timeIntervalSince1970))
-            routePaused = false
         }
     }
 
     private func jumpToLive() {
+        setMapPlanningMenu(false)
         now = Date()
-        selectedTime = nil
+        waitTimeSelection = nil
     }
 
     private func select(_ index: Int) {
         guard ticks.indices.contains(index) else { return }
-        selectedTime = index == liveIndex && forecastRide == nil ? nil : ticks[index]
+        setMapPlanningMenu(false)
+        waitTimeSelection = index == liveIndex && forecastRide == nil ? nil : WaitTimeSelection(timestamp: ticks[index])
     }
 
     private func inspectTime(_ time: Int) {
         guard let nearest = ticks.min(by: { abs($0 - time) < abs($1 - time) }) else { return }
-        selectedTime = nearest
+        waitTimeSelection = WaitTimeSelection(timestamp: nearest)
     }
 
     private func jump(to park: ForecastPark, animated: Bool = true) {
+        setMapPlanningMenu(false)
         if forecastRide?.park.id != park.id { forecastRide = nil }
         if routePark != park.entityID { hideRoute() }
         focusedParkID = park.id
@@ -1581,34 +1594,26 @@ struct ForecastsView: View {
 private struct MapPlanningButtonStyle: ButtonStyle {
     let tint: Color
     let overMap: Bool
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func makeBody(configuration: Configuration) -> some View {
         let label = configuration.label
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.primary)
-            .fixedSize()
+            .fixedSize(horizontal: !overMap, vertical: true)
             .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, minHeight: 48)
+            .padding(.vertical, overMap ? 4 : 0)
+            .frame(minWidth: 44, maxWidth: overMap ? nil : .infinity, minHeight: overMap ? 44 : 48)
             .contentShape(Capsule())
 
         if #available(iOS 26.0, *), overMap, !reduceTransparency {
-            label
-                .background((colorScheme == .dark ? Color.black : Color.white).opacity(0.31), in: Capsule())
-                .glassEffect(.clear.tint(tint.opacity(0.30)).interactive(), in: Capsule())
+            label.glassEffect(.regular.tint(tint.opacity(0.18)).interactive(), in: Capsule())
         } else {
+            let backing = overMap && !reduceTransparency
+                ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(Color(.secondarySystemGroupedBackground))
             label
-                .background {
-                    Capsule().fill(tint.opacity(0.22))
-                        .background {
-                            if overMap && !reduceTransparency {
-                                Capsule().fill(.thinMaterial)
-                            } else {
-                                Capsule().fill(Color(.secondarySystemGroupedBackground))
-                            }
-                        }
-                }
+                .background(tint.opacity(0.22), in: Capsule())
+                .background(backing, in: Capsule())
                 .overlay { Capsule().strokeBorder(tint.opacity(0.36)).allowsHitTesting(false) }
                 .opacity(configuration.isPressed ? 0.72 : 1)
         }
@@ -1619,12 +1624,14 @@ private struct RouteDirectionLights: View {
     private let trace: RouteDistanceTrace
     private let markers: [CLLocationCoordinate2D]
     private let proxy: MapProxy
+    private let stroke: StrokeStyle
     @State private var startedAt = Date()
 
-    init(route: PlannerMapRoute, proxy: MapProxy) {
+    init(route: PlannerMapRoute, proxy: MapProxy, stroke: StrokeStyle) {
         trace = RouteDistanceTrace(paths: route.legs.map(\.coordinates))
         markers = [route.origin] + route.pins.map(\.coordinate)
         self.proxy = proxy
+        self.stroke = stroke
     }
 
     private static let pulseGradient = Gradient(stops: [
@@ -1685,7 +1692,7 @@ private struct RouteDirectionLights: View {
                 path.addLine(to: point(at: min(upper, segment.endDistance)))
             }
             context.stroke(path, with: .linearGradient(Self.pulseGradient, startPoint: point(at: lower),
-                                                       endPoint: point(at: upper)), style: ForecastsView.routeStroke)
+                                                       endPoint: point(at: upper)), style: stroke)
         }
     }
 }

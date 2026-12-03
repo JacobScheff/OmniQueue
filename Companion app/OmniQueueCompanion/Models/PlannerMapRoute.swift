@@ -1,6 +1,11 @@
 import MapKit
 
 struct ForecastRouteSettings: Equatable, Codable, Sendable {
+    enum DepartureMode: String, Codable, Sendable {
+        case leaveBy
+        case stayAsLongAsPossible
+    }
+
     struct Preference: Equatable, Codable, Sendable {
         var level: PriorityLevel?
         var required: Bool?
@@ -14,7 +19,10 @@ struct ForecastRouteSettings: Equatable, Codable, Sendable {
     var startID: String?
     var startTime: Int?
     var leave: Int?
+    var departureMode: DepartureMode?
     var preferences: [String: Preference] = [:]
+
+    var departure: DepartureMode { departureMode ?? .leaveBy }
 }
 
 struct ForecastRouteRequest: Sendable {
@@ -48,30 +56,36 @@ struct ForecastRouteRequest: Sendable {
 
     var suggestedStart: Int { max(start, visitTime(guest?.arrivalHour) ?? requestedStart) }
 
-    var forecastEnd: Int {
-        min(day.scheduled.last.map { $0 + ForecastRouteSearch.step } ?? Int.max,
-            forecast.snapshots.map(\.timestamp).max() ?? start)
+    var closingTime: Int? { day.scheduled.last.map { $0 + ForecastRouteSearch.step } }
+
+    var latestQueueEntry: Int? {
+        let schedule = Set(day.scheduled)
+        return forecast.snapshots.lazy.map(\.timestamp).filter { schedule.contains($0) }.max()
     }
 
-    var leave: Int {
-        min(settings.leave ?? visitTime(guest?.leaveHour) ?? forecastEnd, forecastEnd)
+    func leaveBy(for settings: ForecastRouteSettings) -> Int? {
+        guard settings.departure == .leaveBy, let closingTime else { return nil }
+        return min(settings.leave ?? visitTime(guest?.leaveHour) ?? closingTime, closingTime)
     }
 
     var attractions: [Attraction] {
+        // Ride indices break ties in the solver. Keep them independent of display names and locale.
         Self.attractions(rides: rides, forecast: forecast, catalog: catalog, guest: guest, settings: settings)
+            .sorted { $0.id < $1.id }
     }
 
     static func attractions(rides: [ForecastRide], forecast: WaitForecast?, catalog: ParkCatalog?, guest: GuestState?,
                             settings: ForecastRouteSettings = .init(), includeUnforecasted: Bool = false) -> [Attraction] {
         var names: [String: ParkCatalog.Ride] = [:]
         var known: [String: ParkCatalog.Ride] = [:]
+        let matchLocale = Locale(identifier: "en_US_POSIX")
         if let catalog {
-            for ride in catalog.rides {
-                names[FuzzyMatch.fold(ride.name)] = ride
+            for ride in catalog.rides.sorted(by: { $0.id > $1.id }) {
+                names[FuzzyMatch.fold(ride.name, locale: matchLocale)] = ride
                 if let id = ride.entityId { known[id] = ride }
             }
-            for (name, index) in catalog.nameAliases {
-                names[FuzzyMatch.fold(name)] = catalog.ride(id: index)
+            for (name, index) in catalog.nameAliases.sorted(by: { $0.key < $1.key }) {
+                names[FuzzyMatch.fold(name, locale: matchLocale)] = catalog.ride(id: index)
             }
         }
         var forecastRides: [String: String] = [:]
@@ -107,7 +121,7 @@ struct ForecastRouteRequest: Sendable {
         let ids = forecastRides.keys.sorted { (known[$0] != nil ? 0 : 1, $0) < (known[$1] != nil ? 0 : 1, $1) }
         for id in ids {
             guard let name = forecastRides[id] else { continue }
-            let mapped = known[id] ?? names[FuzzyMatch.fold(name)]
+            let mapped = known[id] ?? names[FuzzyMatch.fold(name, locale: matchLocale)]
             if let mapped, !matched.insert(mapped.id).inserted { continue }
             attractions.append(make(id: id, name: name, ride: mapped))
         }
@@ -116,7 +130,7 @@ struct ForecastRouteRequest: Sendable {
             (known[$0.id] == nil ? 1 : 0, $0.id) < (known[$1.id] == nil ? 1 : 0, $1.id)
         }
         for item in unforecasted {
-            let mapped = known[item.id] ?? names[FuzzyMatch.fold(item.name)]
+            let mapped = known[item.id] ?? names[FuzzyMatch.fold(item.name, locale: matchLocale)]
             if let mapped, matched.contains(mapped.id) { continue }
             let attraction = make(id: item.id, name: item.name, ride: mapped)
             if let mapped { matched.insert(mapped.id) }
@@ -156,14 +170,14 @@ struct ForecastRoutePlan: Sendable {
     let places: [Place]
     let hasMappedEntrance: Bool
     let input: ForecastRouteSearch.Input
-    let missingLocations: Int
     private let geometry: ParkWalkRoutes?
     private let trees: [Int: ParkWalkRoutes.Tree]
 
     var origin: Int { attractions.count }
     var exit: Int { origin + 1 }
 
-    init(request: ForecastRouteRequest, bundle: Bundle = .main) {
+    init(request: ForecastRouteRequest, bundle: Bundle = .main, deadline: ContinuousClock.Instant? = nil) throws {
+        try ForecastRouteSearch.checkDeadline(deadline)
         let geometry = ParkWalkRoutes.load(parkID: request.park.entityID, bundle: bundle)
         self.geometry = geometry
         hasMappedEntrance = geometry?.entrance != nil
@@ -174,7 +188,10 @@ struct ForecastRoutePlan: Sendable {
         func place(_ coordinate: CLLocationCoordinate2D?) -> Place {
             Place(coordinate: coordinate, snap: coordinate.flatMap { geometry?.snap($0) })
         }
-        let ridePlaces = attractions.map { place($0.coordinate) }
+        let ridePlaces = try attractions.map { ride in
+            try ForecastRouteSearch.checkDeadline(deadline)
+            return place(ride.coordinate)
+        }
         let saved = request.guest.flatMap { request.catalog?.location(for: $0.location) }
         let entry = place(geometry?.entrance ?? anchor)
         let startID = request.settings.startID
@@ -194,8 +211,11 @@ struct ForecastRoutePlan: Sendable {
         let places = ridePlaces + [origin, entry]
         self.places = places
         let nodes = Set(places.compactMap { $0.snap?.node })
-        let trees = geometry.map { graph in
-            Dictionary(uniqueKeysWithValues: nodes.map { ($0, graph.shortestPaths(from: $0, to: nodes)) })
+        let trees: [Int: ParkWalkRoutes.Tree] = try geometry.map { graph in
+            try Dictionary(uniqueKeysWithValues: nodes.sorted().map { node in
+                try ForecastRouteSearch.checkDeadline(deadline)
+                return (node, graph.shortestPaths(from: node, to: nodes))
+            })
         } ?? [:]
         self.trees = trees
 
@@ -219,35 +239,34 @@ struct ForecastRoutePlan: Sendable {
         }, uniquingKeysWith: { first, _ in first })
         let step = ForecastRouteSearch.step
         let startTime = (request.start + step - 1) / step * step
-        let leave = request.leave
-        let ticks = 0...max(0, (leave - startTime) / step)
-        let waits: [[ForecastRouteSearch.Wait?]] = attractions.map { ride in
-            ticks.map { tick -> ForecastRouteSearch.Wait? in
+        let leaveBy = request.leaveBy(for: request.settings)
+        let forecastCutoff = request.latestQueueEntry.map { $0 + step } ?? startTime
+        let queueCutoff = min(forecastCutoff, leaveBy ?? forecastCutoff)
+        let ticks = 0...max(0, (queueCutoff - startTime - 1) / step)
+        let waits: [[ForecastRouteSearch.Wait?]] = try attractions.map { ride in
+            try ForecastRouteSearch.checkDeadline(deadline)
+            return ticks.map { tick -> ForecastRouteSearch.Wait? in
                 let join = startTime + tick * step
-                guard schedule.contains(join), let row = frames[join]?[ride.id], row.status == "OPERATING",
+                guard join < queueCutoff, schedule.contains(join), let row = frames[join]?[ride.id], row.status == "OPERATING",
                       let wait = row.p90?.numericMinutes, (0...300).contains(wait) else { return nil }
                 let probability = row.operatingProbability ?? 1
                 guard probability.isFinite, probability > 0, probability <= 1.000_001 else { return nil }
                 return ForecastRouteSearch.Wait(seconds: wait * 60, operatingProbability: min(probability, 1))
             }
         }
-        missingLocations = attractions.indices.count { index in
-            let ride = attractions[index]
-            return !ride.completed && ride.preference > 0 && ridePlaces[index].coordinate == nil
-                && waits[index].contains { $0 != nil }
-        }
         let searchRides = attractions.map { ride in
             ForecastRouteSearch.Ride(duration: ride.catalogRide.map { Int(ceil($0.durationSec)) } ?? 300,
                                      preference: ride.preference, required: ride.required, completed: ride.completed)
         }
-        input = ForecastRouteSearch.Input(start: startTime, leave: leave, rides: searchRides, meters: distances, waits: waits)
+        input = ForecastRouteSearch.Input(start: startTime, queueCutoff: queueCutoff, leaveBy: leaveBy,
+                                          rides: searchRides, meters: distances, waits: waits)
     }
 
-    func path(from: Int, to: Int) -> (points: [CLLocationCoordinate2D], estimated: Bool) {
-        guard input.meters[from][to].isFinite, input.meters[from][to] > 0 else { return ([], false) }
+    func path(from: Int, to: Int) -> [CLLocationCoordinate2D] {
+        guard input.meters[from][to].isFinite, input.meters[from][to] > 0 else { return [] }
         guard let geometry, let start = places[from].snap, let end = places[to].snap,
-              let tree = trees[start.node], tree.meters[end.node].isFinite else { return ([], true) }
-        return (geometry.path(in: tree, to: end.node), start.meters > 0 || end.meters > 0)
+              let tree = trees[start.node], tree.meters[end.node].isFinite else { return [] }
+        return geometry.path(in: tree, to: end.node)
     }
 }
 
@@ -258,15 +277,8 @@ struct PlannerMapRoute {
         let rideID: String?
         let place: Int
         let time: Int
-        let wait: ForecastRouteSearch.Wait?
-        let required: Bool
 
         var id: Int { slot }
-        var reading: ForecastReading? {
-            guard let rideID, let wait else { return nil }
-            return ForecastReading(id: rideID, name: label, status: "OPERATING", wait: .minutes(wait.seconds / 60),
-                                   p10: nil, p90: nil, operatingProbability: wait.operatingProbability)
-        }
     }
 
     struct Pin: Identifiable {
@@ -281,32 +293,29 @@ struct PlannerMapRoute {
     }
 
     let origin: CLLocationCoordinate2D
+    let startTime: Int
     let pins: [Pin]
     let legs: [Leg]
     let stops: [Stop]
-    let usesWalkingEstimates: Bool
 
     init?(plan: ForecastRoutePlan, option: ForecastRouteSearch.Option) {
         guard let origin = plan.places[plan.origin].coordinate else { return nil }
         self.origin = origin
+        startTime = plan.input.start
         var stops = option.stops.enumerated().map { slot, stop in
             let ride = plan.attractions[stop.ride]
-            return Stop(slot: slot, label: ride.name, rideID: ride.id, place: stop.ride, time: stop.join,
-                        wait: stop.wait, required: ride.required)
+            return Stop(slot: slot, label: ride.name, rideID: ride.id, place: stop.ride, time: stop.join)
         }
         stops.append(Stop(slot: stops.count, label: plan.hasMappedEntrance ? "Exit park" : "Return to park map point",
-                          rideID: nil, place: plan.exit, time: option.exitTime, wait: nil, required: false))
+                          rideID: nil, place: plan.exit, time: option.exitTime))
         self.stops = stops
         pins = stops.compactMap { stop in
             plan.places[stop.place].coordinate.map { Pin(id: stop.place, coordinate: $0, stop: stop) }
         }
-        let paths = zip([plan.origin] + stops.map(\.place), stops).map { from, stop in
-            plan.path(from: from, to: stop.place)
-        }
-        usesWalkingEstimates = paths.contains { $0.estimated }
-        legs = zip(stops, paths).compactMap { stop, path in
-            guard path.points.count > 1 else { return nil }
-            return Leg(id: stop.slot, coordinates: path.points)
+        legs = zip([plan.origin] + stops.map(\.place), stops).compactMap { from, stop in
+            let path = plan.path(from: from, to: stop.place)
+            guard path.count > 1 else { return nil }
+            return Leg(id: stop.slot, coordinates: path)
         }
     }
 

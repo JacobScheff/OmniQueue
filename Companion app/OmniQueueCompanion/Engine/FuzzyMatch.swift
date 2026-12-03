@@ -76,8 +76,8 @@ enum FuzzyMatch {
         return prev[b.count]
     }
 
-    static func fold(_ text: String) -> String {
-        var s = text.folding(options: .diacriticInsensitive, locale: .current).lowercased()
+    static func fold(_ text: String, locale: Locale = .current) -> String {
+        var s = text.folding(options: .diacriticInsensitive, locale: locale).lowercased()
         s = s.replacingOccurrences(of: "&", with: " and ")
         s = s.replacingOccurrences(of: "™", with: "")
         s = s.replacingOccurrences(of: "®", with: "")

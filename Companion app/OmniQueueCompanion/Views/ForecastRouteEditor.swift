@@ -2,8 +2,8 @@ import SwiftUI
 
 struct ForecastRouteEditor: View {
     enum SectionTab: String, CaseIterable {
-        case visit = "Visit"
-        case rides = "Ride priorities"
+        case visit = "Plan Route"
+        case rides = "Ride Priorities"
     }
 
     private enum RideFilter: String, CaseIterable {
@@ -34,7 +34,7 @@ struct ForecastRouteEditor: View {
 
     private let step = ForecastRouteSearch.step
     private var earliestStart: Int? { request.map { roundedStart($0.start) } }
-    private var latestStart: Int? { request.map { ($0.forecastEnd - 60) / step * step } }
+    private var latestStart: Int? { request?.latestQueueEntry }
     private var startRange: ClosedRange<Int>? {
         guard let earliestStart, let latestStart, earliestStart <= latestStart else { return nil }
         return earliestStart...latestStart
@@ -46,12 +46,10 @@ struct ForecastRouteEditor: View {
             return min(max(preferred, range.lowerBound), range.upperBound)
         }
     }
-    private var departure: Int? {
-        request.map { min(settings.leave ?? $0.leave, $0.forecastEnd) }
-    }
+    private var departure: Int? { request?.leaveBy(for: settings) }
     private var canBuildRoute: Bool {
-        guard let start, let departure else { return false }
-        return roundedStart(start) < departure
+        guard let start else { return false }
+        return departure.map { roundedStart(start) < $0 } ?? true
     }
     private var offersBuild: Bool { section == .visit && canBuildRoute && !routeActive }
 
@@ -154,7 +152,7 @@ struct ForecastRouteEditor: View {
                 .background(.bar)
                 .accessibilityIdentifier("apply-route-setup")
             }
-            .navigationTitle(section == .visit ? "Plan your visit" : "Ride priorities")
+            .navigationTitle(section == .visit ? "Plan your visit" : section.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if offersBuild {
@@ -190,8 +188,13 @@ struct ForecastRouteEditor: View {
     }
 
     @ViewBuilder private var summaryLabels: some View {
-        if section == .visit, let start, let departure, canBuildRoute {
-            Label("\(park.clock(roundedStart(start)))–\(park.clock(departure))", systemImage: "clock")
+        if section == .visit, let start, canBuildRoute {
+            let startLabel = park.clock(roundedStart(start))
+            if let departure {
+                Label("\(startLabel)–\(park.clock(departure))", systemImage: "clock")
+            } else {
+                Label("Start at \(startLabel)", systemImage: "clock")
+            }
         }
         Label(mustDoCount == 1 ? "1 must-do" : "\(mustDoCount) must-dos", systemImage: "star.fill")
     }
@@ -208,7 +211,7 @@ struct ForecastRouteEditor: View {
                 .accessibilityIdentifier("route-start-location")
             }
             VisitSection(title: "Visit window") {
-                if let startRange, let request, let start {
+                if let startRange, let request, let closingTime = request.closingTime, let start {
                     let firstDeparture = roundedStart(start) + 60
                     DatePicker("Start time", selection: Binding(
                         get: { date(start) },
@@ -217,23 +220,40 @@ struct ForecastRouteEditor: View {
                             var updated = settings
                             updated.startTime = newStart
                             if let departure, roundedStart(newStart) >= departure {
-                                updated.leave = request.forecastEnd
+                                updated.leave = closingTime
                             }
                             settings = updated
                         }
                     ), in: date(startRange.lowerBound)...date(startRange.upperBound), displayedComponents: .hourAndMinute)
                     .padding(.vertical, 10)
                     Divider()
-                    DatePicker("Leave by", selection: Binding(
-                        get: { date(max(firstDeparture, departure ?? request.forecastEnd)) },
-                        set: { settings.leave = Int($0.timeIntervalSince1970) }
-                    ), in: date(firstDeparture)...date(request.forecastEnd), displayedComponents: .hourAndMinute)
-                    .padding(.vertical, 10)
+                    HStack {
+                        Text("Departure").accessibilityHidden(true)
+                        Spacer(minLength: 8)
+                        Picker("Departure", selection: Binding(
+                            get: { settings.departure },
+                            set: { settings.departureMode = $0 }
+                        )) {
+                            Text("Leave at a set time").tag(ForecastRouteSettings.DepartureMode.leaveBy)
+                            Text("Stay as long as possible").tag(ForecastRouteSettings.DepartureMode.stayAsLongAsPossible)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                    }
+                    .frame(minHeight: 44)
+                    if let departure {
+                        Divider()
+                        DatePicker("Leave by", selection: Binding(
+                            get: { date(max(firstDeparture, departure)) },
+                            set: { settings.leave = Int($0.timeIntervalSince1970) }
+                        ), in: date(firstDeparture)...date(closingTime), displayedComponents: .hourAndMinute)
+                        .padding(.vertical, 10)
+                    }
                     if settings.startTime != nil {
                         Divider()
                         Button("Use default start time") { settings.startTime = nil }.frame(minHeight: 44)
                     }
-                    if settings.leave != nil {
+                    if departure != nil, settings.leave != nil {
                         Divider()
                         Button("Use default departure") { settings.leave = nil }.frame(minHeight: 44)
                     }
@@ -246,9 +266,7 @@ struct ForecastRouteEditor: View {
             }
             .environment(\.timeZone, park.timeZone)
             if startRange != nil {
-                Text(canBuildRoute
-                     ? "Times are local to the park. The route uses five-minute intervals and ends at the park exit."
-                     : "Your saved departure is earlier than this start. Choose a later departure to build a route.")
+                Text(departureHelp)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -261,6 +279,14 @@ struct ForecastRouteEditor: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    private var departureHelp: String {
+        if !canBuildRoute { return "Choose a departure after your start time." }
+        if settings.departure == .stayAsLongAsPossible {
+            return "Join the last queue before closing. Your ride and walk to the exit can finish afterward."
+        }
+        return "Your route reaches the park exit by this time. Times are local to the park."
     }
 
     private var rideOptions: some View {
