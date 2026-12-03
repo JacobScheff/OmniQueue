@@ -168,22 +168,31 @@ struct ForecastsView: View {
         let settings: ForecastRouteSettings
     }
 
-    private struct RouteResults: Sendable {
+    private struct RouteResults {
         let plan: ForecastRoutePlan
         var cursor: ForecastRouteSearch.Options
         var options: [ForecastRouteSearch.Option]
         var following: ForecastRouteSearch.Option?
-        var selected = 0
+        private(set) var mapRoute: PlannerMapRoute?
+        private(set) var selected = 0 {
+            didSet { mapRoute = PlannerMapRoute(plan: plan, option: options[selected]) }
+        }
 
-        init(plan: ForecastRoutePlan, cursor: ForecastRouteSearch.Options) {
+        init(plan: ForecastRoutePlan, cursor: ForecastRouteSearch.Options,
+             first: ForecastRouteSearch.Option?, following: ForecastRouteSearch.Option?) {
             self.plan = plan
-            var cursor = cursor
-            options = cursor.next().map { [$0] } ?? []
-            following = cursor.next()
             self.cursor = cursor
+            self.following = following
+            options = first.map { [$0] } ?? []
+            mapRoute = first.flatMap { PlannerMapRoute(plan: plan, option: $0) }
         }
 
         var hasNext: Bool { selected + 1 < options.count || following != nil }
+
+        mutating func selectPrevious() {
+            guard selected > 0 else { return }
+            selected -= 1
+        }
 
         mutating func selectNext() {
             guard hasNext else { return }
@@ -240,8 +249,7 @@ struct ForecastsView: View {
         return stops.first { RouteStopSelection($0) == selectedRouteStop }?.slot ?? stops.first?.slot
     }
     private var mapRoute: PlannerMapRoute? {
-        guard showingRoute, let routeResults, routeResults.options.indices.contains(routeResults.selected) else { return nil }
-        return PlannerMapRoute(plan: routeResults.plan, option: routeResults.options[routeResults.selected])
+        showingRoute ? routeResults?.mapRoute : nil
     }
     private var focusedData: ForecastMapData? { focus.flatMap { store.data[$0.id] } }
     private var timelineData: ForecastMapData? {
@@ -707,18 +715,19 @@ struct ForecastsView: View {
                           camera: Binding<MapCameraPosition>, proxy: MapProxy) -> some View {
         let itinerary = mapRoute
         let scheduledRideIDs = Set(itinerary?.stops.compactMap(\.rideID) ?? [])
-        let titleIDs = routeTitleIDs(itinerary?.pins ?? [], proxy: proxy)
+        let selectedSlot = highlightedRouteSlot
+        let titleIDs = routeTitleIDs(itinerary?.pins ?? [], selectedSlot: selectedSlot, proxy: proxy)
         let parkSnapshot = pins.first { $0.park.id == park.id }?.snapshot
         return Map(position: camera, interactionModes: .all) {
             if let itinerary {
                 ForEach(itinerary.legs) { leg in
-                    MapPolyline(coordinates: leg.coordinates)
+                    MapPolyline(leg.outline)
                         .stroke(Color(red: 0.06, green: 0.11, blue: 0.22),
                                 style: StrokeStyle(lineWidth: 7 * routeWidthScale, lineCap: .round, lineJoin: .round))
                         .mapOverlayLevel(level: .aboveLabels)
                 }
                 ForEach(itinerary.legs) { leg in
-                    MapPolyline(coordinates: leg.coordinates)
+                    MapPolyline(leg.polyline)
                         .stroke(routeBlue, style: routeStroke)
                         .mapOverlayLevel(level: .aboveLabels)
                 }
@@ -733,7 +742,7 @@ struct ForecastsView: View {
                 if !showsParkSummaries {
                     ForEach(itinerary.pins) { pin in
                         Annotation(pin.stop.label, coordinate: pin.coordinate) {
-                            routeRideMarker(pin.stop, park: park, snapshot: parkSnapshot)
+                            routeRideMarker(pin.stop, park: park, snapshot: parkSnapshot, isSelected: pin.stop.slot == selectedSlot)
                         }
                         .annotationTitles(titleIDs.contains(pin.id) ? .visible : .hidden)
                     }
@@ -841,8 +850,10 @@ struct ForecastsView: View {
         let deadline = ContinuousClock.now + .seconds(8)
         let worker = Task.detached(priority: .userInitiated) {
             let plan = try ForecastRoutePlan(request: request, deadline: deadline)
-            let options = try ForecastRouteSearch.solve(plan.input, deadline: deadline)
-            return RouteResults(plan: plan, cursor: options)
+            var options = try ForecastRouteSearch.solve(plan.input, deadline: deadline)
+            let first = options.next()
+            let following = options.next()
+            return (plan, options, first, following)
         }
         let results = await withTaskCancellationHandler {
             try? await worker.value
@@ -850,7 +861,9 @@ struct ForecastsView: View {
             worker.cancel()
         }
         guard !Task.isCancelled, key == routeSearchKey else { return }
-        routeResults = results
+        if let (plan, cursor, first, following) = results {
+            routeResults = RouteResults(plan: plan, cursor: cursor, first: first, following: following)
+        }
         finishedRouteKey = key
     }
 
@@ -881,8 +894,8 @@ struct ForecastsView: View {
         moveMap(to: MapCamera(framingMap.camera))
     }
 
-    private func routeTitleIDs(_ pins: [PlannerMapRoute.Pin], proxy: MapProxy) -> Set<Int> {
-        let selected = pins.first { $0.stop.slot == highlightedRouteSlot }
+    private func routeTitleIDs(_ pins: [PlannerMapRoute.Pin], selectedSlot: Int?, proxy: MapProxy) -> Set<Int> {
+        let selected = pins.first { $0.stop.slot == selectedSlot }
         var visible = Set([selected?.id].compactMap { $0 })
         guard viewport != nil else { return visible }
         // Give the selected name priority where several stops are close together.
@@ -909,16 +922,16 @@ struct ForecastsView: View {
         let current = lastCamera ?? defaultCamera(park)
         let camera = MapCamera(centerCoordinate: coordinate, distance: min(current.distance, 1_000),
                                heading: current.heading, pitch: current.pitch)
-        moveMap(to: camera)
+        // Let MapKit interpolate between stops without updating the route menu every frame.
+        setMapPosition(.camera(camera), animated: true)
     }
 
-    private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark, snapshot: WaitSnapshot?) -> some View {
-        let isSelected = stop.slot == highlightedRouteSlot
+    private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark, snapshot: WaitSnapshot?,
+                                 isSelected: Bool) -> some View {
         let reading = stop.rideID.flatMap { snapshot?.readings[$0] }.flatMap { $0.isComparable ? $0 : nil }
         return Button {
-            let alreadyHighlighted = stop.slot == highlightedRouteSlot
-            selectRouteStop(stop, park: park, center: !alreadyHighlighted || stop.rideID == nil)
-            if alreadyHighlighted || forecastRide != nil, let rideID = stop.rideID {
+            selectRouteStop(stop, park: park, center: !isSelected || stop.rideID == nil)
+            if isSelected || forecastRide != nil, let rideID = stop.rideID {
                 let ride = store.data[park.id]?.rides.first { $0.id == rideID }
                     ?? ForecastRide(id: rideID, name: stop.label, coordinate: nil)
                 showRideForecast(ride, park: park)
@@ -1033,7 +1046,7 @@ struct ForecastsView: View {
                     Menu("Other routes", systemImage: "arrow.left.arrow.right") {
                         Button("Previous route", systemImage: "chevron.left") {
                             selectedRouteStop = nil
-                            routeResults?.selected -= 1
+                            routeResults?.selectPrevious()
                         }
                         .disabled(results.selected == 0)
                         Button("Next route", systemImage: "chevron.right") {
@@ -1077,26 +1090,28 @@ struct ForecastsView: View {
     }
 
     private func routeSchedule(_ route: PlannerMapRoute, park: ForecastPark, overMap: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let selectedSlot = highlightedRouteSlot
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Start at \(park.clock(route.startTime))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 8) {
-                        ForEach(route.stops) { stop in routeStopCard(stop, park: park, overMap: overMap) }
+                        ForEach(route.stops) { stop in
+                            routeStopCard(stop, park: park, overMap: overMap, isSelected: stop.slot == selectedSlot)
+                        }
                     }
                 }
-                .onChange(of: highlightedRouteSlot, initial: true) { _, slot in
+                .onChange(of: selectedSlot, initial: true) { _, slot in
                     if let slot { proxy.scrollTo(slot) }
                 }
             }
         }
     }
 
-    private func routeStopCard(_ stop: PlannerMapRoute.Stop, park: ForecastPark, overMap: Bool) -> some View {
-        let isSelected = stop.slot == highlightedRouteSlot
-        return Button { selectRouteStop(stop, park: park) } label: {
+    private func routeStopCard(_ stop: PlannerMapRoute.Stop, park: ForecastPark, overMap: Bool, isSelected: Bool) -> some View {
+        Button { selectRouteStop(stop, park: park) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Stop \(stop.slot + 1) · \(park.clock(stop.time))")
                     .font(.caption.weight(.semibold))
@@ -1629,7 +1644,7 @@ private struct RouteDirectionLights: View {
     @State private var startedAt = Date()
 
     init(route: PlannerMapRoute, proxy: MapProxy, stroke: StrokeStyle) {
-        trace = RouteDistanceTrace(paths: route.legs.map(\.coordinates))
+        trace = route.trace
         markers = [route.origin] + route.pins.map(\.coordinate)
         self.proxy = proxy
         self.stroke = stroke
@@ -1676,7 +1691,7 @@ private struct RouteDirectionLights: View {
     }
 
     private func drawPulse(from lower: Double, to upper: Double, in context: GraphicsContext) {
-        for segment in trace.segments where segment.endDistance > lower && segment.startDistance < upper {
+        for segment in trace.segments(from: lower, to: upper) {
             guard let start = proxy.convert(segment.start, to: .local),
                   let end = proxy.convert(segment.end, to: .local), start != end else { continue }
             let length = segment.endDistance - segment.startDistance

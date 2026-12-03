@@ -289,9 +289,12 @@ struct PlannerMapRoute {
 
     struct Leg: Identifiable {
         let id: Int
-        let coordinates: [CLLocationCoordinate2D]
+        // MapKit registers the outline and fill as distinct overlays.
+        let outline: MKPolyline
+        let polyline: MKPolyline
     }
 
+    let trace: RouteDistanceTrace
     let origin: CLLocationCoordinate2D
     let startTime: Int
     let pins: [Pin]
@@ -312,18 +315,24 @@ struct PlannerMapRoute {
         pins = stops.compactMap { stop in
             plan.places[stop.place].coordinate.map { Pin(id: stop.place, coordinate: $0, stop: stop) }
         }
+        var paths: [[CLLocationCoordinate2D]] = []
         legs = zip([plan.origin] + stops.map(\.place), stops).compactMap { from, stop in
             let path = plan.path(from: from, to: stop.place)
             guard path.count > 1 else { return nil }
-            return Leg(id: stop.slot, coordinates: path)
+            paths.append(path)
+            let polyline = MKPolyline(coordinates: path, count: path.count)
+            let outline = MKPolyline(points: polyline.points(), count: polyline.pointCount)
+            return Leg(id: stop.slot, outline: outline, polyline: polyline)
         }
+        trace = RouteDistanceTrace(paths: paths)
     }
 
     var routeNodes: [Int] { stops.map(\.place) }
 
     var bounds: MKMapRect {
-        let points = [origin] + pins.map(\.coordinate) + legs.flatMap(\.coordinates)
-        let rect = points.reduce(MKMapRect.null) { bounds, coordinate in
+        let points = [origin] + pins.map(\.coordinate)
+        let walkBounds = legs.reduce(MKMapRect.null) { $0.union($1.polyline.boundingMapRect) }
+        let rect = points.reduce(walkBounds) { bounds, coordinate in
             let point = MKMapPoint(coordinate)
             return bounds.union(MKMapRect(origin: point, size: MKMapSize(width: 0, height: 0)))
         }
@@ -342,6 +351,17 @@ struct RouteDistanceTrace {
 
     let segments: [Segment]
     let length: CLLocationDistance
+
+    func segments(from lower: Double, to upper: Double) -> ArraySlice<Segment> {
+        var low = segments.startIndex
+        var high = segments.endIndex
+        while low < high {
+            let mid = low + (high - low) / 2
+            if segments[mid].endDistance <= lower { low = mid + 1 }
+            else { high = mid }
+        }
+        return segments[low...].prefix { $0.startDistance < upper }
+    }
 
     init(paths: [[CLLocationCoordinate2D]]) {
         var segments: [Segment] = []

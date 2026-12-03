@@ -13,6 +13,7 @@ struct ForecastRouteSearchTests {
         try loadsForecastProbabilityFromService()
         queueEntryUsesOneForecastSnapshot()
         displaysSplitAndOvernightOperatingHours()
+        findsSegmentsOverlappingEachRoutePulse()
         try followsOriginalWalkwayVertices()
         try preparesForecastsForAnUnbundledPark()
         try usesStableAttractionIndices()
@@ -215,6 +216,21 @@ struct ForecastRouteSearchTests {
         }
         precondition(day(scheduled: []).operatingHours.isEmpty)
         precondition(day(scheduled: [36_000, 36_300, 86_100, 86_400]).operatingHours == [36_000..<36_600, 86_100..<86_700])
+    }
+
+    private static func findsSegmentsOverlappingEachRoutePulse() {
+        let points = (0..<5).map { CLLocationCoordinate2D(latitude: 33, longitude: -117 + Double($0) / 1000) }
+        let trace = RouteDistanceTrace(paths: [[points[0], points[1], points[1], points[2]], [points[3], points[4]]])
+        let distances = [0.0] + trace.segments.map(\.endDistance)
+        precondition(trace.segments.count == 3)
+        let bounds = [-1.0, distances[1] / 2] + distances + [trace.length + 1]
+        for lower in bounds {
+            for upper in bounds where lower < upper {
+                let expected = trace.segments.filter { $0.endDistance > lower && $0.startDistance < upper }
+                precondition(trace.segments(from: lower, to: upper).map(\.startDistance) == expected.map(\.startDistance))
+            }
+        }
+        precondition(RouteDistanceTrace(paths: []).segments(from: 0, to: 100).isEmpty)
     }
 
     private static func followsOriginalWalkwayVertices() throws {
