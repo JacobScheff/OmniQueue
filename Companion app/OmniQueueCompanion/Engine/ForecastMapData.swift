@@ -76,6 +76,20 @@ struct ForecastMapData {
         return timestamp <= now ? observations[timestamp] : predictions[timestamp]
     }
 
+    func rideReading(_ rideID: String, at timestamp: Int?, now: Int) -> (reading: ForecastReading, source: WaitSource)? {
+        if let snapshot = snapshot(at: timestamp, now: now),
+           let reading = snapshot.readings[rideID], reading.isComparable {
+            return (reading, snapshot.source)
+        }
+        if timestamp == now, let reading = live?.readings[rideID], reading.isComparable {
+            return (reading, .live)
+        }
+        if let reading = predictions[timestamp ?? now]?.readings[rideID], reading.isComparable {
+            return (reading, .forecast)
+        }
+        return nil
+    }
+
     private mutating func updateRides() {
         var merged = Dictionary((day?.rides ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for ride in live?.rides ?? [] where merged[ride.id]?.coordinate == nil { merged[ride.id] = ride }

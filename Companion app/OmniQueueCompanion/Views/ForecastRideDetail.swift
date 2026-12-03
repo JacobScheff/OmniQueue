@@ -15,80 +15,66 @@ struct ForecastRideDetail: View {
     let data: ForecastMapData?
     let selectedTime: Int?
     let now: Int
-    @State private var inspected: Date?
-
-    private var inspectedTick: Int? {
-        guard let inspected else { return selectedTime }
-        let raw = inspected.timeIntervalSince1970 / 300
-        return Int(raw.rounded()) * 300
-    }
+    let selectTime: (Int) -> Void
+    var chartHeight: CGFloat = 235
+    var dismiss: (() -> Void)?
 
     var body: some View {
-        let recorded = points(data?.day?.snapshots ?? []) { $0.timestamp <= now && $0.source == "observed" }
-        let expected = data?.forecast?.snapshots ?? []
-        let forecast = points(expected) { $0.timestamp > now }
-        let range = points(expected, include: { $0.timestamp > now }, readingFilter: { $0.p10 != nil && $0.p90 != nil })
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                selectionCard
-                if !recorded.isEmpty || !forecast.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Standby wait").font(.title3.weight(.semibold))
-                            Text("Minutes · \(park.name) local time")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        chart(recorded: recorded, forecast: forecast, range: range)
-                        legend(recorded: !recorded.isEmpty, forecast: !forecast.isEmpty, range: !range.isEmpty)
-                    }
-                    .padding(16)
-                    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
-                } else {
-                    Text("A wait chart isn’t available for this attraction today.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: 740)
-            .frame(maxWidth: .infinity)
+        let recorded = points(data?.day?.snapshots ?? [], include: { $0.timestamp <= now && $0.source == "observed" })
+        let expected = (data?.forecast?.snapshots ?? []).filter {
+            $0.timestamp > now || data?.rideReading(ride.id, at: $0.timestamp, now: now)?.source == .forecast
         }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle(ride.name)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var selectionCard: some View {
-        let snapshot = data?.snapshot(at: inspectedTick, now: now)
-        let reading = snapshot?.readings[ride.id]
-        return HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(inspectedTick.map(park.clock) ?? "Now")
-                    .font(.title2.weight(.semibold).monospacedDigit())
-                Text(snapshot?.source.rawValue ?? "No wait reported")
-                    .font(.footnote)
+        let forecast = points(expected)
+        let range = points(expected, readingFilter: { $0.p10 != nil && $0.p90 != nil })
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            if !recorded.isEmpty || !forecast.isEmpty {
+                chart(recorded: recorded, forecast: forecast, range: range)
+                legend(recorded: !recorded.isEmpty, forecast: !forecast.isEmpty)
+            } else {
+                Text("A wait chart isn’t available for this attraction today.")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            Spacer()
-            if let reading, let source = snapshot?.source {
-                VStack(alignment: .trailing, spacing: 5) {
-                    WaitBadge(reading: reading, source: source, compact: false)
-                    if source.isForecast, let low = reading.p10, let high = reading.p90 {
-                        Text("\(rangeLabel(low))–\(rangeLabel(high)) min range")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20)
-                .strokeBorder((snapshot?.source.isForecast == true ? Color.indigo : Color.accentColor).opacity(0.25))
-                .allowsHitTesting(false)
+        .padding(dismiss == nil ? 16 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(ride.name)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let value = data?.rideReading(ride.id, at: selectedTime, now: now) {
+                WaitBadge(reading: value.reading, source: value.source, compact: false)
+                    .accessibilityLabel("\(value.reading.label), \(value.source.rawValue)")
+                    .accessibilityIdentifier("forecast-wait-value")
+            } else {
+                Text("No wait reported")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityIdentifier("forecast-wait-value")
+            }
+            if let dismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(.thinMaterial, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close forecast")
+                .accessibilityAction(.escape, dismiss)
+            }
         }
     }
 
@@ -98,7 +84,7 @@ struct ForecastRideDetail: View {
         let last = max(axisTicks.last ?? max(recorded.last?.tick ?? first, forecast.last?.tick ?? first), first + 300)
         let start = Date(timeIntervalSince1970: TimeInterval(first))
         let end = Date(timeIntervalSince1970: TimeInterval(last))
-        let selection = Date(timeIntervalSince1970: TimeInterval(inspectedTick ?? now))
+        let selection = Date(timeIntervalSince1970: TimeInterval(selectedTime ?? now))
         return Chart {
             ForEach(range) { point in
                 if let low = point.reading.p10, let high = point.reading.p90 {
@@ -121,7 +107,7 @@ struct ForecastRideDetail: View {
             }
             ForEach(forecast) { point in
                 if let wait = point.reading.wait {
-                    LineMark(x: .value("Time", point.date), y: .value("Median forecast", wait.chartMinutes),
+                    LineMark(x: .value("Time", point.date), y: .value("Forecast", wait.chartMinutes),
                              series: .value("Series", "Forecast \(point.segment)"))
                         .foregroundStyle(Color.indigo)
                         .lineStyle(StrokeStyle(lineWidth: 2.3, dash: [5, 3]))
@@ -148,25 +134,21 @@ struct ForecastRideDetail: View {
                 AxisValueLabel()
             }
         }
-        .chartXSelection(value: $inspected)
-        .frame(height: 235)
-        .padding(.vertical, 4)
+        .chartXSelection(value: Binding(
+            get: { selection },
+            set: { date in
+                if let date { selectTime(Int((date.timeIntervalSince1970 / 300).rounded()) * 300) }
+            }
+        ))
+        .frame(height: chartHeight)
+        .accessibilityValue(park.clock(selectedTime ?? now))
+        .accessibilityIdentifier("ride-wait-chart")
     }
 
-    private func legend(recorded: Bool, forecast: Bool, range: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 15) { seriesLabels(recorded: recorded, forecast: forecast) }
-                VStack(alignment: .leading, spacing: 6) { seriesLabels(recorded: recorded, forecast: forecast) }
-            }
-            if range {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Image(systemName: "rectangle.fill").foregroundStyle(Color.indigo.opacity(0.4))
-                    Text("The shaded band shows the middle 80% of predicted waits while the ride is operating.")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+    private func legend(recorded: Bool, forecast: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 15) { seriesLabels(recorded: recorded, forecast: forecast) }
+            VStack(alignment: .leading, spacing: 6) { seriesLabels(recorded: recorded, forecast: forecast) }
         }
         .font(.footnote)
     }
@@ -174,10 +156,10 @@ struct ForecastRideDetail: View {
     @ViewBuilder
     private func seriesLabels(recorded: Bool, forecast: Bool) -> some View {
         if recorded { Label("Recorded waits", systemImage: "line.diagonal").foregroundStyle(Color.accentColor) }
-        if forecast { Label("Median forecast", systemImage: "waveform.path").foregroundStyle(Color.indigo) }
+        if forecast { Label("Forecast", systemImage: "waveform.path").foregroundStyle(Color.indigo) }
     }
 
-    private func points(_ frames: [ForecastFrame], include: (ForecastFrame) -> Bool,
+    private func points(_ frames: [ForecastFrame], include: (ForecastFrame) -> Bool = { _ in true },
                         readingFilter: (ForecastReading) -> Bool = { _ in true }) -> [Point] {
         var last: Int?
         var segment = 0
@@ -189,9 +171,6 @@ struct ForecastRideDetail: View {
         }
     }
 
-    private func rangeLabel(_ wait: ForecastWait) -> String {
-        wait.numericMinutes.map(String.init) ?? "300+"
-    }
 }
 
 enum WaitPalette {

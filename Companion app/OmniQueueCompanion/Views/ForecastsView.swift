@@ -16,6 +16,7 @@ struct ForecastsView: View {
     private struct RideSelection: Identifiable {
         let park: ForecastPark
         let ride: ForecastRide
+        let presentationID = UUID()
         var id: String { "\(park.id)/\(ride.id)" }
     }
 
@@ -117,8 +118,7 @@ struct ForecastsView: View {
     @State private var now = Date()
     @State private var selectedTime: Int?
     @State private var playing = false
-    @State private var previewRide: RideSelection?
-    @State private var expandedRide: RideSelection?
+    @State private var forecastRide: RideSelection?
     @State private var showsRides = false
     @State private var query = ""
     @State private var routePark: String?
@@ -219,10 +219,18 @@ struct ForecastsView: View {
         return nil
     }
     private var focusedData: ForecastMapData? { focus.flatMap { store.data[$0.id] } }
-    private var ticks: [Int] { focusedData?.day?.timeline ?? [] }
+    private var timelineData: ForecastMapData? {
+        guard let forecastRide else { return focusedData }
+        return store.data[forecastRide.park.id]
+    }
+    private var ticks: [Int] { timelineData?.day?.timeline ?? [] }
     private var nowTick: Int { Int(now.timeIntervalSince1970) / 300 * 300 }
     private var liveIndex: Int { ticks.lastIndex(where: { $0 <= nowTick }) ?? 0 }
-    private var index: Int { selectedTime.flatMap { ticks.firstIndex(of: $0) } ?? liveIndex }
+    private var index: Int {
+        guard let selectedTime else { return liveIndex }
+        let ticks = ticks
+        return ticks.indices.min(by: { abs(ticks[$0] - selectedTime) < abs(ticks[$1] - selectedTime) }) ?? liveIndex
+    }
     private var highlightedTime: Int { selectedTime ?? Int(now.timeIntervalSince1970) }
     private var isForecast: Bool { selectedTime.map { $0 > nowTick } ?? false }
     private var focusedSnapshot: WaitSnapshot? { focusedData?.snapshot(at: selectedTime, now: nowTick) }
@@ -245,7 +253,9 @@ struct ForecastsView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             parkHeader(focus)
                             mapPreview(focus)
-                            if showingRoute {
+                            if let forecastRide, !mapExpanded {
+                                timelineCard(forecastRide.park, compact: false, inspecting: true)
+                            } else if showingRoute {
                                 routePanel(expanded: false)
                             } else {
                                 waitsPanel(focus)
@@ -274,7 +284,6 @@ struct ForecastsView: View {
             .accessibilityHidden(mapExpanded)
             .navigationTitle("Forecasts")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $previewRide) { ride in detailSheet(ride) { previewRide = nil } }
             .sheet(isPresented: $editingPreviewRoute) { routeEditor }
             .sheet(isPresented: $showsRides, onDismiss: { query = "" }) {
                 if let focus { attractions(focus) }
@@ -310,7 +319,7 @@ struct ForecastsView: View {
             }
         }
         .onChange(of: ticks) { _, values in
-            guard let selectedTime, !values.contains(selectedTime) else { return }
+            guard forecastRide == nil, let selectedTime, !values.contains(selectedTime) else { return }
             playing = false
             self.selectedTime = nil
         }
@@ -407,7 +416,6 @@ struct ForecastsView: View {
     private var expandedMap: some View {
         if let park = focus {
             let expanded = map(park, expanded: true, camera: $expandedCamera)
-                .sheet(item: $expandedRide) { ride in detailSheet(ride) { expandedRide = nil } }
                 .sheet(isPresented: $editingExpandedRoute) { routeEditor }
             if #available(iOS 18.0, *) {
                 expanded.navigationTransition(.zoom(sourceID: "park-map", in: mapTransition))
@@ -418,6 +426,7 @@ struct ForecastsView: View {
     }
 
     private func map(_ park: ForecastPark, expanded: Bool, camera: Binding<MapCameraPosition>) -> some View {
+        let inspection = mapExpanded == expanded ? forecastRide : nil
         let pins = (showsParkSummaries ? store.parks : visibleParks).map { item in
             let data = store.data[item.id]
             return ParkPins(park: item, snapshot: data?.snapshot(at: selectedTime, now: nowTick), rides: data?.rides ?? [])
@@ -428,6 +437,11 @@ struct ForecastsView: View {
             MapReader { proxy in
                 mapTiles(park, pins: pins, expanded: expanded, camera: camera, proxy: proxy)
                     .frame(width: geometry.size.width, height: geometry.size.height)
+                    .background {
+                        ForecastMapTapObserver(onTap: inspection.map { selection in
+                            { dismissForecastAfterMapTap(selection) }
+                        })
+                    }
                     .onGeometryChange(for: CGSize.self, of: \.size) { size in
                         if expanded { expandedMapSize = size }
                         else { previewMapSize = size }
@@ -488,10 +502,26 @@ struct ForecastsView: View {
             .buttonStyle(.plain)
             .padding(10)
         }
+        .overlay(alignment: .bottomTrailing) {
+            ZStack {
+                if let inspection {
+                    forecastChart(inspection, height: expanded ? 144 : 122, dismiss: { forecastRide = nil })
+                        .frame(maxWidth: expanded ? 350 : 290)
+                        .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("ride-forecast-popup")
+                        .padding(.trailing, 12)
+                        .padding(.bottom, 24)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection?.id)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if expanded {
                 Group {
-                    if showingRoute { routePanel(expanded: true) }
+                    if let inspection { timelineCard(inspection.park, compact: true, inspecting: true) }
+                    else if showingRoute { routePanel(expanded: true) }
                     else { timelineCard(park, compact: true) }
                 }
                 .frame(maxWidth: 440)
@@ -537,7 +567,7 @@ struct ForecastsView: View {
                 if !showsParkSummaries {
                     ForEach(itinerary.pins) { pin in
                         Annotation(pin.stop.label, coordinate: pin.coordinate) {
-                            routeRideMarker(pin.stop, park: park, expanded: expanded)
+                            routeRideMarker(pin.stop, park: park)
                         }
                         .annotationTitles(titleIDs.contains(pin.id) ? .visible : .hidden)
                     }
@@ -561,7 +591,7 @@ struct ForecastsView: View {
                            let point = ride.coordinate, let reading = snapshot.readings[ride.id], reading.isComparable {
                             Annotation(ride.name, coordinate: CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)) {
                                 Button {
-                                    showRideForecast(ride, park: group.park, expanded: expanded)
+                                    showRideForecast(ride, park: group.park)
                                 } label: {
                                     WaitBadge(reading: reading, source: snapshot.source, compact: true)
                                         .frame(minHeight: 44)
@@ -712,15 +742,15 @@ struct ForecastsView: View {
         moveMap(to: camera)
     }
 
-    private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark, expanded: Bool) -> some View {
+    private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark) -> some View {
         let isSelected = stop.slot == highlightedRouteSlot
         return Button {
-            if stop.slot == highlightedRouteSlot, let rideID = stop.rideID {
+            let alreadyHighlighted = stop.slot == highlightedRouteSlot
+            if !alreadyHighlighted || stop.rideID == nil { selectRouteStop(stop, park: park) }
+            if alreadyHighlighted || forecastRide != nil, let rideID = stop.rideID {
                 let ride = store.data[park.id]?.rides.first { $0.id == rideID }
                     ?? ForecastRide(id: rideID, name: stop.label, coordinate: nil)
-                showRideForecast(ride, park: park, expanded: expanded)
-            } else {
-                selectRouteStop(stop, park: park)
+                showRideForecast(ride, park: park)
             }
         } label: {
             HStack(spacing: 3) {
@@ -752,7 +782,8 @@ struct ForecastsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Stop \(stop.slot + 1), \(stop.label)\(stop.reading.map { ", forecast " + $0.label } ?? "")")
-        .accessibilityHint(isSelected && stop.rideID != nil ? "Opens this ride’s forecast" : "Highlights and centers this stop on the map")
+        .accessibilityHint(stop.rideID != nil && (isSelected || forecastRide != nil)
+                           ? "Opens this ride’s forecast" : "Highlights and centers this stop on the map")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("map-route-stop-\(stop.slot)")
     }
@@ -1043,26 +1074,30 @@ struct ForecastsView: View {
             .disabled(focusedData?.rides.isEmpty != false)
     }
 
-    private func timelineCard(_ park: ForecastPark, compact: Bool) -> some View {
+    private func timelineCard(_ park: ForecastPark, compact: Bool, inspecting: Bool = false) -> some View {
         let tint: Color = isForecast ? .indigo : .accentColor
         return VStack(alignment: .leading, spacing: compact ? 2 : 6) {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(park.clock(highlightedTime))
                         .font(.system(compact ? .title3 : .title2, design: .rounded).weight(.semibold).monospacedDigit())
-                    Text(compact ? park.name : "Park time")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if !inspecting {
+                        Text(compact ? park.name : "Park time")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
-                Text(timelineLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tint)
-                    .multilineTextAlignment(.trailing)
+                if !inspecting {
+                    Text(timelineLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .multilineTextAlignment(.trailing)
+                }
                 if selectedTime != nil {
                     Button { jumpToLive() } label: {
-                        if compact { Image(systemName: "dot.radiowaves.left.and.right") }
+                        if compact || inspecting { Image(systemName: "dot.radiowaves.left.and.right") }
                         else { Label("Now", systemImage: "dot.radiowaves.left.and.right") }
                     }
                     .font(.caption.weight(.semibold))
@@ -1120,7 +1155,7 @@ struct ForecastsView: View {
         GeometryReader { geometry in
             let width = max(geometry.size.width - 12, 0)
             let split = CGFloat(liveIndex) / CGFloat(max(ticks.count - 1, 1))
-            let futureColor = Color.indigo.opacity(focusedData?.forecast == nil ? 0.20 : 0.58)
+            let futureColor = Color.indigo.opacity(timelineData?.forecast == nil ? 0.20 : 0.58)
             HStack(spacing: 0) {
                 Color.accentColor.opacity(0.63).frame(width: width * split)
                 futureColor.frame(width: width * (1 - split))
@@ -1134,7 +1169,7 @@ struct ForecastsView: View {
     }
 
     private var timelineLabel: String {
-        if let source = focusedSnapshot?.source { return source.rawValue }
+        if let source = timelineData?.snapshot(at: selectedTime, now: nowTick)?.source { return source.rawValue }
         if selectedTime == nil { return "Live waits" }
         return isForecast ? "No forecast" : "No observation"
     }
@@ -1178,21 +1213,31 @@ struct ForecastsView: View {
     }
 
     private func detail(_ selection: RideSelection) -> some View {
+        ScrollView {
+            forecastChart(selection)
+                .padding(16)
+                .frame(maxWidth: 740)
+                .frame(maxWidth: .infinity)
+        }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func forecastChart(_ selection: RideSelection, height: CGFloat = 235, dismiss: (() -> Void)? = nil) -> some View {
         ForecastRideDetail(ride: selection.ride, park: selection.park, data: store.data[selection.park.id],
-                           selectedTime: selectedTime, now: nowTick)
+                           selectedTime: selectedTime, now: nowTick, selectTime: inspectTime, chartHeight: height, dismiss: dismiss)
     }
 
-    private func showRideForecast(_ ride: ForecastRide, park: ForecastPark, expanded: Bool) {
+    private func showRideForecast(_ ride: ForecastRide, park: ForecastPark) {
         playing = false
-        let selection = RideSelection(park: park, ride: ride)
-        if expanded { expandedRide = selection }
-        else { previewRide = selection }
+        forecastRide = RideSelection(park: park, ride: ride)
     }
 
-    private func detailSheet(_ selection: RideSelection, dismiss: @escaping () -> Void) -> some View {
-        NavigationStack {
-            detail(selection)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: dismiss) } }
+    private func dismissForecastAfterMapTap(_ inspection: RideSelection) {
+        Task { @MainActor in
+            // A ride badge can handle the same tap as the map. Keep its replacement chart.
+            await Task.yield()
+            if forecastRide?.presentationID == inspection.presentationID { forecastRide = nil }
         }
     }
 
@@ -1223,7 +1268,13 @@ struct ForecastsView: View {
 
     private func select(_ index: Int) {
         guard ticks.indices.contains(index) else { return }
-        selectedTime = index == liveIndex ? nil : ticks[index]
+        selectedTime = index == liveIndex && forecastRide == nil ? nil : ticks[index]
+    }
+
+    private func inspectTime(_ time: Int) {
+        guard let nearest = ticks.min(by: { abs($0 - time) < abs($1 - time) }) else { return }
+        playing = false
+        selectedTime = nearest
     }
 
     private func play() async {
@@ -1241,6 +1292,7 @@ struct ForecastsView: View {
     }
 
     private func jump(to park: ForecastPark, animated: Bool = true) {
+        if forecastRide?.park.id != park.id { forecastRide = nil }
         if focusedParkID != park.id { playing = false }
         if routePark != park.entityID {
             routePark = nil
@@ -1517,6 +1569,71 @@ private struct ForecastLocationMarker: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Your location")
         .accessibilityIdentifier("current-location-marker")
+    }
+}
+
+private struct ForecastMapTapObserver: UIViewRepresentable {
+    let onTap: (() -> Void)?
+
+    func makeUIView(context: Context) -> ObserverView { ObserverView() }
+
+    func updateUIView(_ view: ObserverView, context: Context) {
+        view.onTap = onTap
+    }
+
+    final class ObserverView: UIView, UIGestureRecognizerDelegate {
+        var onTap: (() -> Void)?
+        private var dismissOnTap: (() -> Void)?
+        private weak var observedWindow: UIWindow?
+        private lazy var singleTap = UITapGestureRecognizer(target: self, action: #selector(didTap))
+        private let doubleTap = UITapGestureRecognizer()
+
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            doubleTap.numberOfTapsRequired = 2
+            singleTap.require(toFail: doubleTap)
+            for recognizer in [singleTap, doubleTap] {
+                recognizer.delegate = self
+                recognizer.cancelsTouchesInView = false
+                recognizer.delaysTouchesEnded = false
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard observedWindow !== window else { return }
+            // Observe taps without putting a hit-testing layer over MapKit.
+            for recognizer in [singleTap, doubleTap] {
+                observedWindow?.removeGestureRecognizer(recognizer)
+                window?.addGestureRecognizer(recognizer)
+            }
+            observedWindow = window
+            dismissOnTap = nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let onTap, bounds.contains(touch.location(in: self)) else { return false }
+            var touchedView = touch.view
+            while let view = touchedView, !(view is MKMapView) { touchedView = view.superview }
+            guard touchedView != nil else { return false }
+            // Remember which chart was visible before a map annotation handles this tap.
+            if gestureRecognizer === singleTap { dismissOnTap = onTap }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        @objc private func didTap() {
+            let dismiss = dismissOnTap
+            dismissOnTap = nil
+            dismiss?()
+        }
     }
 }
 
