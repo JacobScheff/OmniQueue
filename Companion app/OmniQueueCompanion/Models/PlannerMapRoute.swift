@@ -289,8 +289,6 @@ struct PlannerMapRoute {
 
     struct Leg: Identifiable {
         let id: Int
-        // MapKit registers the outline and fill as distinct overlays.
-        let outline: MKPolyline
         let polyline: MKPolyline
     }
 
@@ -321,8 +319,7 @@ struct PlannerMapRoute {
             guard path.count > 1 else { return nil }
             paths.append(path)
             let polyline = MKPolyline(coordinates: path, count: path.count)
-            let outline = MKPolyline(points: polyline.points(), count: polyline.pointCount)
-            return Leg(id: stop.slot, outline: outline, polyline: polyline)
+            return Leg(id: stop.slot, polyline: polyline)
         }
         trace = RouteDistanceTrace(paths: paths)
     }
