@@ -378,16 +378,16 @@ struct ForecastRouteEditor: View {
         Menu {
             Picker("Priority controls", selection: $advanced) {
                 Text("Basic").tag(false)
-                Text("Fine scores (0–100)").tag(true)
+                Text("Advanced").tag(true)
             }
         } label: {
-            Label(advanced ? "Fine scores" : "Basic", systemImage: "slider.horizontal.3")
+            Label(advanced ? "Advanced" : "Basic", systemImage: "slider.horizontal.3")
                 .font(.subheadline)
                 .fixedSize()
                 .frame(minHeight: 44)
         }
         .accessibilityLabel("Priority controls")
-        .accessibilityValue(advanced ? "Fine scores" : "Basic")
+        .accessibilityValue(advanced ? "Advanced" : "Basic")
         .accessibilityIdentifier("ride-priority-mode")
     }
 
