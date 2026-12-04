@@ -547,7 +547,7 @@ struct ForecastsView: View {
 
     private func mapSurface(_ park: ForecastPark, size: CGSize, insets: EdgeInsets) -> some View {
         let inspection = forecastRide
-        let dismissPlanningOnTap = mapExpanded && showsMapPlanningMenu
+        let dismissPlanning = mapExpanded && showsMapPlanningMenu
         let pins = (showsParkSummaries ? store.parks : visibleParks).map { item in
             let data = store.data[item.id]
             return ParkPins(park: item, snapshot: waitSnapshot(data), rides: data?.rides ?? [])
@@ -567,10 +567,10 @@ struct ForecastsView: View {
                 .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
                 .overlay { parkLabels(badges.filter(\.isParkLabel), proxy: proxy) }
                 .background {
-                    ForecastMapTapObserver(onTap: inspection != nil || dismissPlanningOnTap ? {
-                        if dismissPlanningOnTap { setMapPlanningMenu(false) }
+                    ForecastMapGestureObserver(onTap: inspection != nil || dismissPlanning ? {
+                        if dismissPlanning { setMapPlanningMenu(false) }
                         if let inspection { dismissForecastAfterMapTap(inspection) }
-                    } : nil)
+                    } : nil, onMovement: dismissPlanning ? { setMapPlanningMenu(false) } : nil)
                 }
         }
         .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
@@ -585,14 +585,14 @@ struct ForecastsView: View {
                 mapToolbar(park, expanded: expanded)
                     .padding(EdgeInsets(top: insets.top, leading: insets.leading, bottom: 0, trailing: insets.trailing))
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: .bottom) {
                 Group {
                     if expanded {
                         expandedMapDock(park, inspection: inspection, landscape: landscape, bottomInset: bottomInset)
-                            .padding(.trailing, insets.trailing)
+                            .padding(.trailing, inspection == nil ? insets.trailing : 0)
                     } else if let inspection {
                         rideForecastPopup(inspection, expanded: false)
-                            .padding(.trailing, 12)
+                            .padding(.horizontal, 12)
                             .padding(.bottom, 24)
                     }
                 }
@@ -630,6 +630,7 @@ struct ForecastsView: View {
             .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ride-forecast-popup")
+            .frame(maxWidth: .infinity)
             .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }
 
@@ -975,7 +976,6 @@ struct ForecastsView: View {
             if positionedByUser { cameraFlight = nil }
         }
         .onMapCameraChange(frequency: .continuous) { context in
-            if mapExpanded, mapCamera.positionedByUser { setMapPlanningMenu(false) }
             lastCamera = context.camera
             showsParkSummaries = context.camera.distance > parkSummaryDistance
             if location.authorized, location.mapHeading != context.camera.heading {
@@ -1616,7 +1616,7 @@ struct ForecastsView: View {
                            selectTime: inspectTime, chartHeight: height,
                            dismiss: dismiss, editPriority: dismiss == nil ? nil : {
             openRouteEditor(for: selection.park, section: .rides, ride: selection.ride)
-        })
+        }, glassColorScheme: dismiss == nil ? nil : (aerial ? .dark : colorScheme))
     }
 
     private func showRideForecast(_ ride: ForecastRide, park: ForecastPark) {
@@ -1957,20 +1957,26 @@ private struct MapAnnotationTapStyle: PrimitiveButtonStyle {
     }
 }
 
-private struct ForecastMapTapObserver: UIViewRepresentable {
+private struct ForecastMapGestureObserver: UIViewRepresentable {
     let onTap: (() -> Void)?
+    let onMovement: (() -> Void)?
 
     func makeUIView(context: Context) -> ObserverView { ObserverView() }
 
     func updateUIView(_ view: ObserverView, context: Context) {
         view.onTap = onTap
+        view.onMovement = onMovement
     }
 
     final class ObserverView: UIView, UIGestureRecognizerDelegate {
         var onTap: (() -> Void)?
+        var onMovement: (() -> Void)? {
+            didSet { if onMovement == nil { stopObservingMovement() } }
+        }
         private var dismissOnTap: (() -> Void)?
         private weak var observedWindow: UIWindow?
         private lazy var singleTap = UITapGestureRecognizer(target: self, action: #selector(didTap))
+        private let observedMovements = NSHashTable<UIGestureRecognizer>.weakObjects()
 
         init() {
             super.init(frame: .zero)
@@ -1985,21 +1991,25 @@ private struct ForecastMapTapObserver: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard observedWindow !== window else { return }
-            // Observe taps without putting a hit-testing layer over MapKit.
+            // Observe map gestures without putting a hit-testing layer over MapKit.
             observedWindow?.removeGestureRecognizer(singleTap)
             window?.addGestureRecognizer(singleTap)
             observedWindow = window
             dismissOnTap = nil
+            stopObservingMovement()
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let onTap, bounds.contains(touch.location(in: self)) else { return false }
+            guard onTap != nil || onMovement != nil, bounds.contains(touch.location(in: self)) else { return false }
             var touchedView = touch.view
             while let view = touchedView, !(view is MKMapView) { touchedView = view.superview }
-            guard touchedView != nil else { return false }
+            guard let map = touchedView else { return false }
+            if onMovement != nil {
+                observeMovement(for: touch, in: map)
+            }
             // Remember which chart was visible before a map annotation handles this tap.
             dismissOnTap = onTap
-            return true
+            return onTap != nil
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -2011,6 +2021,37 @@ private struct ForecastMapTapObserver: UIViewRepresentable {
             let dismiss = dismissOnTap
             dismissOnTap = nil
             dismiss?()
+        }
+
+        private func observeMovement(for touch: UITouch, in map: UIView) {
+            // Only subscribe to MapKit gestures receiving a fresh touch. Camera
+            // updates can continue long after the initiating gesture has ended.
+            for gesture in touch.gestureRecognizers ?? [] where gesture.state == .possible {
+                guard gesture.view?.isDescendant(of: map) == true, !observedMovements.contains(gesture) else { continue }
+                switch gesture {
+                case is UIPanGestureRecognizer, is UIPinchGestureRecognizer, is UIRotationGestureRecognizer:
+                    break
+                case let tap as UITapGestureRecognizer where tap.numberOfTapsRequired > 1 || tap.numberOfTouchesRequired > 1:
+                    break
+                default:
+                    continue
+                }
+                gesture.addTarget(self, action: #selector(didMoveMap(_:)))
+                observedMovements.add(gesture)
+            }
+        }
+
+        private func stopObservingMovement() {
+            for gesture in observedMovements.allObjects {
+                gesture.removeTarget(self, action: #selector(didMoveMap(_:)))
+            }
+            observedMovements.removeAllObjects()
+        }
+
+        @objc private func didMoveMap(_ gesture: UIGestureRecognizer) {
+            if gesture.state == .began || (gesture is UITapGestureRecognizer && gesture.state == .recognized) {
+                onMovement?()
+            }
         }
     }
 }

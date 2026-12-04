@@ -20,7 +20,10 @@ struct ForecastRideDetail: View {
     var chartHeight: CGFloat = 235
     var dismiss: (() -> Void)?
     var editPriority: (() -> Void)?
+    var glassColorScheme: ColorScheme?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    @ViewBuilder
     var body: some View {
         let recorded = points(data?.day?.snapshots ?? [], include: { $0.timestamp <= now && $0.source == "observed" })
         let expected = (data?.forecast?.snapshots ?? []).filter { frame in
@@ -29,7 +32,8 @@ struct ForecastRideDetail: View {
         }
         let forecast = points(expected)
         let range = points(expected, readingFilter: { $0.p10 != nil && $0.p90 != nil })
-        VStack(alignment: .leading, spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: 18)
+        let panel = VStack(alignment: .leading, spacing: 8) {
             header
             if !recorded.isEmpty || !forecast.isEmpty {
                 chart(recorded: recorded, forecast: forecast, range: range)
@@ -55,7 +59,13 @@ struct ForecastRideDetail: View {
         .padding(dismiss == nil ? 16 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+
+        if #available(iOS 26.0, *), let glassColorScheme, !reduceTransparency {
+            panel.glassEffect(.regular, in: shape)
+                .environment(\.colorScheme, glassColorScheme)
+        } else {
+            panel.background(Color(.secondarySystemGroupedBackground), in: shape)
+        }
     }
 
     private var header: some View {
