@@ -27,6 +27,43 @@ struct ForecastsView: View {
         var id: String { "\(park.id)/\(ride.id)" }
     }
 
+    private struct DockForecastPopup<Content: View>: View {
+        let inspection: RideSelection?
+        let animation: Animation?
+        @ViewBuilder let content: (RideSelection) -> Content
+        @State private var presented: RideSelection?
+        @State private var closing = false
+
+        var body: some View {
+            ZStack {
+                if let presented {
+                    content(presented)
+                        .opacity(closing ? 0 : 1)
+                        .scaleEffect(closing ? ForecastsView.forecastPopupScale : 1, anchor: .bottom)
+                        .allowsHitTesting(!closing)
+                        .accessibilityHidden(closing)
+                }
+            }
+            .onChange(of: inspection?.presentationID, initial: true) {
+                if let inspection {
+                    withAnimation(animation) {
+                        presented = inspection
+                        closing = false
+                    }
+                } else if let presented {
+                    // Keep the chart in the hosted dock until its fade finishes.
+                    withAnimation(animation, completionCriteria: .removed) {
+                        closing = true
+                    } completion: {
+                        if closing, self.presented?.presentationID == presented.presentationID {
+                            self.presented = nil
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private struct RouteEditorSelection: Identifiable, Equatable {
         let id = UUID()
         let park: ForecastPark
@@ -539,22 +576,23 @@ struct ForecastsView: View {
                             trailingControls: mapResizeButton,
                             dock: expandedMapDock(park, inspection: inspection, bottomInset: safeArea.bottom)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                                .ignoresSafeArea(.container)
-                                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection?.id),
+                                .ignoresSafeArea(.container),
                             placement: .init(clipFrame: bounds, cornerRadius: cornerRadius,
                                              toolbarFrame: toolbarFrame, rightToLeft: rightToLeft),
                             dockHeight: expandedDockHeight, expanded: mapExpanded, duration: duration
                         )
 
-                        if !mapExpanded, let inspection {
-                            rideForecastPopup(inspection, expanded: false)
-                                .padding(.horizontal, 12)
-                                .padding(.bottom, 24)
-                                .frame(width: card.width, height: card.height, alignment: .bottom)
-                                .position(x: card.midX, y: card.midY)
-                                .clipShape(window)
-                                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection.id)
+                        ZStack {
+                            if !mapExpanded, let inspection {
+                                rideForecastPopup(inspection, expanded: false)
+                            }
                         }
+                        .animation(forecastPopupAnimation, value: inspection?.id)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 24)
+                        .frame(width: card.width, height: card.height, alignment: .bottom)
+                        .position(x: card.midX, y: card.midY)
+                        .clipShape(window)
                     }
                     .frame(width: screen.width, height: screen.height)
                     .contentShape(window)
@@ -624,6 +662,12 @@ struct ForecastsView: View {
         .fixedSize()
     }
 
+    private static let forecastPopupScale: CGFloat = 0.97
+
+    private var forecastPopupAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.25)
+    }
+
     private func rideForecastPopup(_ inspection: RideSelection, expanded: Bool) -> some View {
         forecastChart(inspection, height: expanded ? 144 : 122, dismiss: { forecastRide = nil })
             .frame(maxWidth: expanded ? 350 : 290)
@@ -631,22 +675,29 @@ struct ForecastsView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ride-forecast-popup")
             .frame(maxWidth: .infinity)
-            .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            .transition(.opacity.combined(with: .scale(scale: Self.forecastPopupScale, anchor: .bottom)))
     }
 
     private func expandedMapDock(_ park: ForecastPark, inspection: RideSelection?, bottomInset: CGFloat) -> some View {
         VStack(alignment: .trailing, spacing: 8) {
-            if let inspection {
-                rideForecastPopup(inspection, expanded: true)
-                timelineCard(inspection.park, compact: true, inspecting: true)
-            } else if showingRoute {
-                routePanel(park, overMap: true)
-                if showsRouteTimeline { timelineCard(park, compact: true) }
-            } else {
-                mapPlanningMenu(park)
-                timelineCard(park, compact: true)
+            ZStack(alignment: .bottomTrailing) {
+                if inspection == nil {
+                    if showingRoute {
+                        routePanel(park, overMap: true)
+                    } else {
+                        mapPlanningMenu(park)
+                    }
+                }
+                DockForecastPopup(inspection: inspection, animation: forecastPopupAnimation) { selection in
+                    rideForecastPopup(selection, expanded: true)
+                }
+                .zIndex(1)
+            }
+            if inspection != nil || !showingRoute || showsRouteTimeline {
+                timelineCard(inspection?.park ?? park, compact: true, inspecting: inspection != nil)
             }
         }
+        .animation(forecastPopupAnimation, value: inspection?.id)
         .frame(maxWidth: 440)
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
