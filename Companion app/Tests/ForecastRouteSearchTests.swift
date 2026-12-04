@@ -14,7 +14,6 @@ struct ForecastRouteSearchTests {
         queueEntryUsesOneForecastSnapshot()
         displaysSplitAndOvernightOperatingHours()
         keepsRouteWidthInGroundMeters()
-        findsSegmentsOverlappingEachRoutePulse()
         try followsOriginalWalkwayVertices()
         try preparesForecastsForAnUnbundledPark()
         try usesStableAttractionIndices()
@@ -228,28 +227,9 @@ struct ForecastRouteSearchTests {
             let metersPerPoint = MKMetersPerMapPointAtLatitude(latitude)
             let width = leg.footprint.boundingMapRect.height * metersPerPoint
             precondition(abs(width - PlannerMapRoute.widthMeters) < 0.01)
-            let pulse = RouteDistanceTrace(paths: [path]).segments[0]
-            let center = MKMapPoint(pulse.start), edge = MKMapPoint(pulse.startEdge)
-            let halfWidth = hypot(edge.x - center.x, edge.y - center.y) * metersPerPoint
-            precondition(abs(halfWidth * 2 - width) < 0.01)
             let loop = [start, end, CLLocationCoordinate2D(latitude: latitude + 0.001, longitude: end.longitude), start]
             precondition(PlannerMapRoute.Leg(id: 0, path: loop)?.footprint.interiorPolygons?.count == 1)
         }
-    }
-
-    private static func findsSegmentsOverlappingEachRoutePulse() {
-        let points = (0..<5).map { CLLocationCoordinate2D(latitude: 33, longitude: -117 + Double($0) / 1000) }
-        let trace = RouteDistanceTrace(paths: [[points[0], points[1], points[1], points[2]], [points[3], points[4]]])
-        let distances = [0.0] + trace.segments.map(\.endDistance)
-        precondition(trace.segments.count == 3)
-        let bounds = [-1.0, distances[1] / 2] + distances + [trace.length + 1]
-        for lower in bounds {
-            for upper in bounds where lower < upper {
-                let expected = trace.segments.filter { $0.endDistance > lower && $0.startDistance < upper }
-                precondition(trace.segments(from: lower, to: upper).map(\.startDistance) == expected.map(\.startDistance))
-            }
-        }
-        precondition(RouteDistanceTrace(paths: []).segments(from: 0, to: 100).isEmpty)
     }
 
     private static func followsOriginalWalkwayVertices() throws {

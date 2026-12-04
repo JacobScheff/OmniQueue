@@ -321,13 +321,13 @@ struct PlannerMapRoute {
                 polygons[$0].boundingMapRect.width < polygons[$1].boundingMapRect.width
             }) else { return nil }
             let exterior = polygons.remove(at: outer)
-            footprint = polygons.isEmpty ? exterior : MKPolygon(points: exterior.points(), count: exterior.pointCount,
-                                                                 interiorPolygons: polygons)
+            footprint = polygons.isEmpty ? exterior : MKPolygon(
+                points: exterior.points(), count: exterior.pointCount, interiorPolygons: polygons
+            )
             self.id = id
         }
     }
 
-    let trace: RouteDistanceTrace
     let origin: CLLocationCoordinate2D
     let startTime: Int
     let pins: [Pin]
@@ -348,14 +348,11 @@ struct PlannerMapRoute {
         pins = stops.compactMap { stop in
             plan.places[stop.place].coordinate.map { Pin(id: stop.place, coordinate: $0, stop: stop) }
         }
-        var paths: [[CLLocationCoordinate2D]] = []
         legs = zip([plan.origin] + stops.map(\.place), stops).compactMap { from, stop in
             let path = plan.path(from: from, to: stop.place)
             guard path.count > 1 else { return nil }
-            paths.append(path)
             return Leg(id: stop.slot, path: path)
         }
-        trace = RouteDistanceTrace(paths: paths)
     }
 
     var routeNodes: [Int] { stops.map(\.place) }
@@ -369,51 +366,5 @@ struct PlannerMapRoute {
         }
         let padding = max(max(rect.width, rect.height) * 0.22, MKMapPointsPerMeterAtLatitude(origin.latitude) * 90)
         return rect.insetBy(dx: -padding, dy: -padding)
-    }
-}
-
-struct RouteDistanceTrace {
-    struct Segment {
-        let start: CLLocationCoordinate2D
-        let end: CLLocationCoordinate2D
-        let startEdge: CLLocationCoordinate2D
-        let startDistance: CLLocationDistance
-        let endDistance: CLLocationDistance
-    }
-
-    let segments: [Segment]
-    let length: CLLocationDistance
-
-    func segments(from lower: Double, to upper: Double) -> ArraySlice<Segment> {
-        var low = segments.startIndex
-        var high = segments.endIndex
-        while low < high {
-            let mid = low + (high - low) / 2
-            if segments[mid].endDistance <= lower { low = mid + 1 }
-            else { high = mid }
-        }
-        return segments[low...].prefix { $0.startDistance < upper }
-    }
-
-    init(paths: [[CLLocationCoordinate2D]]) {
-        var segments: [Segment] = []
-        var distance: CLLocationDistance = 0
-        for path in paths {
-            for (start, end) in zip(path, path.dropFirst()) {
-                let a = MKMapPoint(start), b = MKMapPoint(end)
-                let step = a.distance(to: b)
-                guard step > 0 else { continue }
-                let next = distance + step
-                let dx = b.x - a.x, dy = b.y - a.y
-                let halfWidth = PlannerMapRoute.widthMeters * MKMapPointsPerMeterAtLatitude(start.latitude) / 2
-                let scale = halfWidth / hypot(dx, dy)
-                let edge = MKMapPoint(x: a.x - dy * scale, y: a.y + dx * scale)
-                segments.append(Segment(start: start, end: end, startEdge: edge.coordinate,
-                                        startDistance: distance, endDistance: next))
-                distance = next
-            }
-        }
-        self.segments = segments
-        length = distance
     }
 }

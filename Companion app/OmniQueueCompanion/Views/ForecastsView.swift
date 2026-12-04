@@ -534,13 +534,6 @@ struct ForecastsView: View {
                         if let inspection { dismissForecastAfterMapTap(inspection) }
                     } : nil)
                 }
-                .overlay {
-                    if let mapRoute, scenePhase == .active, !reduceMotion {
-                        RouteDirectionLights(route: mapRoute, proxy: proxy)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
         }
         .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
     }
@@ -1627,86 +1620,6 @@ private struct MapPlanningButtonStyle: ButtonStyle {
                 .background(backing, in: Capsule())
                 .overlay { Capsule().strokeBorder(tint.opacity(0.36)).allowsHitTesting(false) }
                 .opacity(configuration.isPressed ? 0.72 : 1)
-        }
-    }
-}
-
-private struct RouteDirectionLights: View {
-    private let trace: RouteDistanceTrace
-    private let markers: [CLLocationCoordinate2D]
-    private let proxy: MapProxy
-    @State private var startedAt = Date()
-
-    init(route: PlannerMapRoute, proxy: MapProxy) {
-        trace = route.trace
-        markers = [route.origin] + route.pins.map(\.coordinate)
-        self.proxy = proxy
-    }
-
-    private static let pulseGradient = Gradient(stops: [
-        .init(color: .white.opacity(0), location: 0),
-        .init(color: .white.opacity(0.08), location: 0.14),
-        .init(color: .white.opacity(0.36), location: 0.3),
-        .init(color: .white.opacity(0.58), location: 0.5),
-        .init(color: .white.opacity(0.36), location: 0.7),
-        .init(color: .white.opacity(0.08), location: 0.86),
-        .init(color: .white.opacity(0), location: 1)
-    ])
-
-    var body: some View {
-        if trace.length > 0 {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
-                Canvas { context, _ in
-                    let count = min(7, max(2, Int((trace.length / 150).rounded())))
-                    let spacing = trace.length / Double(count)
-                    let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
-                    let phase = (elapsed / 7).truncatingRemainder(dividingBy: 1)
-                    let halfLength = spacing * 0.14
-                    for marker in markers {
-                        if let point = proxy.convert(marker, to: .local) {
-                            let badge = CGRect(x: point.x - 22, y: point.y - 20, width: 44, height: 40)
-                            context.clip(to: Path(roundedRect: badge, cornerRadius: 10), options: .inverse)
-                        }
-                    }
-
-                    for light in -1..<count {
-                        let center = (Double(light) + phase) * spacing
-                        context.drawLayer { layer in
-                            // Overlapping round joins should retain the gradient's
-                            // opacity instead of adding bright spots at vertices.
-                            layer.blendMode = .copy
-                            drawPulse(from: center - halfLength, to: center + halfLength, in: layer)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func drawPulse(from lower: Double, to upper: Double, in context: GraphicsContext) {
-        for segment in trace.segments(from: lower, to: upper) {
-            guard let start = proxy.convert(segment.start, to: .local),
-                  let end = proxy.convert(segment.end, to: .local), start != end,
-                  let edge = proxy.convert(segment.startEdge, to: .local) else { continue }
-            let dx = end.x - start.x, dy = end.y - start.y
-            let width = 2 * abs(dx * (edge.y - start.y) - dy * (edge.x - start.x)) / hypot(dx, dy)
-            guard width.isFinite, width > 0 else { continue }
-            let stroke = StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
-            let length = segment.endDistance - segment.startDistance
-            func point(at distance: Double) -> CGPoint {
-                let progress = (distance - segment.startDistance) / length
-                return CGPoint(x: start.x + (end.x - start.x) * progress,
-                               y: start.y + (end.y - start.y) * progress)
-            }
-
-            // Only draw the portion beneath the pulse. Adjacent portions share
-            // the same gradient phase even when the route changes direction.
-            let path = Path { path in
-                path.move(to: point(at: max(lower, segment.startDistance)))
-                path.addLine(to: point(at: min(upper, segment.endDistance)))
-            }
-            context.stroke(path, with: .linearGradient(Self.pulseGradient, startPoint: point(at: lower),
-                                                       endPoint: point(at: upper)), style: stroke)
         }
     }
 }
