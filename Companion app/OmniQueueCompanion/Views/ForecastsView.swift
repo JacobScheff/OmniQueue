@@ -620,12 +620,12 @@ struct ForecastsView: View {
         let verticalPadding = min(max(crop.bottom, safeArea.bottom - 14), mapSurfaceSize.height / 2)
         return MapReader { proxy in
             let badges = clusterParkBadges(mapBadges(pins, itinerary: mapRoute), proxy: proxy)
-            mapTiles(park, pins: pins, badges: badges.filter { !$0.isParkLabel }, proxy: proxy)
+                .filter { !$0.isParkLabel || isVisibleParkLabel($0, proxy: proxy) }
+            mapTiles(park, pins: pins, badges: badges, proxy: proxy)
                 // Position the native attribution with balanced insets to hold MapKit's projection at screen center.
                 .safeAreaPadding(.horizontal, sidePadding)
                 .safeAreaPadding(.vertical, verticalPadding)
                 .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
-                .overlay { parkLabels(badges.filter(\.isParkLabel), proxy: proxy) }
                 .background {
                     ForecastMapGestureObserver(onTap: inspection != nil || dismissPlanning ? {
                         if dismissPlanning { setMapPlanningMenu(false) }
@@ -877,44 +877,13 @@ struct ForecastsView: View {
         return result
     }
 
-    private func parkLabels(_ badges: [MapBadge], proxy: MapProxy) -> some View {
+    private func isVisibleParkLabel(_ badge: MapBadge, proxy: MapProxy) -> Bool {
         let visible = CGRect(origin: .zero, size: mapSurfaceSize).insetBy(dx: -160, dy: -100)
-        let projected = badges.compactMap { badge -> (badge: MapBadge, point: CGPoint)? in
-            guard let point = proxy.convert(badge.coordinate, to: .local), visible.contains(point) else { return nil }
-            // A coordinate on the back of the globe can project onto the visible hemisphere.
-            if let camera = lastCamera, camera.distance > 1_000_000 {
-                guard let surface = proxy.convert(point, from: .local),
-                      MKMapPoint(surface).distance(to: MKMapPoint(badge.coordinate)) < camera.distance * 0.01 else { return nil }
-            }
-            return (badge, point)
-        }
-        return ParkBadgeLayout(ids: projected.map { $0.badge.id }, points: projected.map(\.point)) {
-            ForEach(projected.map(\.badge)) { badge in
-                switch badge.content {
-                case .park(let group):
-                    Button { jump(to: group.park) } label: {
-                        measuredBadge(parkPin(group), id: badge.id)
-                    }
-                    .accessibilityIdentifier("park-badge-\(group.id)")
-                case .cluster(let members):
-                    Button { revealParks(members) } label: {
-                        Text(badge.title)
-                            .font(.subheadline.weight(.semibold))
-                            .fixedSize()
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .background(.regularMaterial, in: .rect(cornerRadius: 12))
-                            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.65)) }
-                    }
-                    .accessibilityHint("Zooms in to show individual parks")
-                    .accessibilityIdentifier("park-cluster-\(members.count)")
-                case .ride, .stop:
-                    EmptyView()
-                }
-            }
-        }
-        .buttonStyle(MapAnnotationTapStyle())
-        .transaction { $0.animation = nil }
+        guard let point = proxy.convert(badge.coordinate, to: .local), visible.contains(point) else { return false }
+        guard let camera = lastCamera, camera.distance > 1_000_000 else { return true }
+        // A coordinate on the back of the globe can project onto the visible hemisphere.
+        guard let surface = proxy.convert(point, from: .local) else { return false }
+        return MKMapPoint(surface).distance(to: MKMapPoint(badge.coordinate)) < camera.distance * 0.01
     }
 
     private func badgeLayout(_ badges: [MapBadge], proxy: MapProxy)
@@ -930,7 +899,8 @@ struct ForecastsView: View {
                                                                 longitude: badge.coordinate.longitude)
             switch badge.content {
             case .park, .cluster:
-                return nil
+                initialSize = initialParkBadgeSize
+                placement = .park
             case .ride:
                 initialSize = CGSize(width: 44, height: 24)
                 placement = attraction
@@ -994,8 +964,25 @@ struct ForecastsView: View {
             ForEach(badges) { badge in
                 let anchor = layout.anchors[badge.id] ?? .center
                 switch badge.content {
-                case .park, .cluster:
-                    EmptyMapContent()
+                case .park(let group):
+                    Annotation(badge.title, coordinate: badge.coordinate, anchor: anchor) {
+                        Button { jump(to: group.park) } label: {
+                            measuredBadge(parkPin(group), id: badge.id)
+                        }
+                        .buttonStyle(MapAnnotationTapStyle())
+                        .accessibilityIdentifier("park-badge-\(group.id)")
+                    }
+                    .annotationTitles(.hidden)
+                case .cluster(let members):
+                    Annotation(badge.title, coordinate: badge.coordinate, anchor: anchor) {
+                        Button { revealParks(members) } label: {
+                            measuredBadge(clusterPin(badge.title), id: badge.id)
+                        }
+                        .buttonStyle(MapAnnotationTapStyle())
+                        .accessibilityHint("Zooms in to show individual parks")
+                        .accessibilityIdentifier("park-cluster-\(members.count)")
+                    }
+                    .annotationTitles(.hidden)
                 case let .ride(ridePark, ride, reading, source):
                     Annotation(badge.title, coordinate: badge.coordinate, anchor: anchor) {
                         Button { showRideForecast(ride, park: ridePark) } label: {
@@ -1436,6 +1423,16 @@ struct ForecastsView: View {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(group.snapshot?.source.isForecast == true ? Color.indigo : Color.accentColor.opacity(0.65))
         }
+    }
+
+    private func clusterPin(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(.regularMaterial, in: .rect(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.65)) }
     }
 
     private func control(_ title: String, icon: String) -> some View {
@@ -1960,31 +1957,6 @@ private struct ForecastLocationMarker: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Your location")
         .accessibilityIdentifier("current-location-marker")
-    }
-}
-
-private struct ParkBadgeLayout: Layout {
-    let ids: [String]
-    let points: [CGPoint]
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let items = zip(subviews, zip(ids, points)).map { view, pin in
-            let (id, point) = pin
-            let size = view.sizeThatFits(.unspecified)
-            let frame = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
-                               width: size.width, height: size.height)
-            return MapLabelLayout.Item(id: id, frame: frame, placement: .park)
-        }
-        let frames = MapLabelLayout.frames(for: items)
-        for (view, id) in zip(subviews, ids) {
-            guard let frame = frames[id] else { continue }
-            view.place(at: CGPoint(x: bounds.minX + frame.midX, y: bounds.minY + frame.midY),
-                       anchor: .center, proposal: ProposedViewSize(frame.size))
-        }
     }
 }
 
