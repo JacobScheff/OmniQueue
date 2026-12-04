@@ -160,8 +160,11 @@ struct ForecastsView: View {
     @State private var mapCamera: MapCameraPosition = .automatic
     @State private var previewMapFrame: CGRect = .zero
     @State private var scrollFrame: CGRect = .zero
-    private var visibleMapSize: CGSize { mapExpanded ? mapSurfaceSize : previewMapFrame.size }
-    @State private var mapSurfaceSize: CGSize = .zero
+    @State private var mapSurfaceFrame: CGRect = .zero
+    private var mapSurfaceSize: CGSize { mapSurfaceFrame.size }
+    private var visibleMapFrame: CGRect {
+        mapExpanded ? mapSurfaceFrame : previewMapFrame.intersection(mapSurfaceFrame)
+    }
     @State private var expandedDockHeight: CGFloat = 0
     @State private var badgeSizes: [String: CGSize] = [:]
     @State private var lastCamera: MapCamera?
@@ -378,10 +381,11 @@ struct ForecastsView: View {
         }
         .background {
             Color.clear
-                .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
-                    guard size.width > 0, size.height > 0 else { return }
-                    mapSurfaceSize = size
-                    fitRouteUnlessPanned()
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
+                    guard !frame.isEmpty else { return }
+                    let resized = frame.size != mapSurfaceSize
+                    mapSurfaceFrame = frame
+                    if resized { fitRouteUnlessPanned() }
                 }
                 .ignoresSafeArea()
         }
@@ -536,7 +540,7 @@ struct ForecastsView: View {
 
                     ZStack {
                         ForecastMapSurface(
-                            content: mapSurface(park, size: frame.size, insets: insets),
+                            content: mapSurface(park, crop: mapCrop(of: frame, in: screen), safeArea: safeArea),
                             leadingControls: mapLeadingControls(park),
                             trailingControls: mapResizeButton,
                             dock: expandedMapDock(park, inspection: inspection, landscape: landscape,
@@ -546,7 +550,6 @@ struct ForecastsView: View {
                                 .ignoresSafeArea(.container)
                                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection?.id),
                             placement: .init(clipFrame: bounds, cornerRadius: cornerRadius,
-                                             mapCenter: CGPoint(x: frame.midX, y: frame.midY),
                                              toolbarFrame: toolbarFrame, rightToLeft: rightToLeft),
                             dockHeight: expandedDockHeight, expanded: mapExpanded, duration: duration
                         )
@@ -569,25 +572,29 @@ struct ForecastsView: View {
         }
     }
 
-    private func mapSurface(_ park: ForecastPark, size: CGSize, insets: EdgeInsets) -> some View {
+    private func mapCrop(of frame: CGRect, in surface: CGRect) -> UIEdgeInsets {
+        let visible = frame.intersection(surface)
+        guard !visible.isEmpty else { return .zero }
+        return UIEdgeInsets(top: visible.minY - surface.minY, left: visible.minX - surface.minX,
+                            bottom: surface.maxY - visible.maxY, right: surface.maxX - visible.maxX)
+    }
+
+    private func mapSurface(_ park: ForecastPark, crop: UIEdgeInsets, safeArea: EdgeInsets) -> some View {
         let inspection = forecastRide
         let dismissPlanning = mapExpanded && showsMapPlanningMenu
         let pins = (showsParkSummaries ? store.parks : visibleParks).map { item in
             let data = store.data[item.id]
             return ParkPins(park: item, snapshot: waitSnapshot(data), rides: data?.rides ?? [])
         }
-        let landscape = mapExpanded && size.width > size.height
-        let bottomInset = insets.bottom
-        let sideCrop = max(0, (mapSurfaceSize.width - size.width) / 2)
-        let verticalCrop = max(0, (mapSurfaceSize.height - size.height) / 2)
+        let landscape = mapSurfaceSize.width > mapSurfaceSize.height
+        let sidePadding = max(crop.left, crop.right, safeArea.bottom > 0 && !landscape ? 6 : 0)
+        let verticalPadding = min(max(crop.bottom, safeArea.bottom - 14), mapSurfaceSize.height / 2)
         return MapReader { proxy in
             let badges = clusterParkBadges(mapBadges(pins, itinerary: mapRoute), proxy: proxy)
             mapTiles(park, pins: pins, badges: badges.filter { !$0.isParkLabel }, proxy: proxy)
-                // Keep native attribution and its tap target inside the visible part of the map.
-                .safeAreaPadding(.top, verticalCrop)
-                .safeAreaPadding(.trailing, sideCrop)
-                .safeAreaPadding(.leading, sideCrop + (bottomInset > 0 && !landscape ? 6 : 0))
-                .safeAreaPadding(.bottom, verticalCrop + max(0, bottomInset - 14))
+                // Position the native attribution with balanced insets to hold MapKit's projection at screen center.
+                .safeAreaPadding(.horizontal, sidePadding)
+                .safeAreaPadding(.vertical, verticalPadding)
                 .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
                 .overlay { parkLabels(badges.filter(\.isParkLabel), proxy: proxy) }
                 .background {
@@ -1054,22 +1061,19 @@ struct ForecastsView: View {
     private func fitRoute() {
         guard let mapRoute else { return }
         let bounds = mapRoute.bounds
-        let size = visibleMapSize
-        guard size.width > 0, size.height > 0, mapSurfaceSize.width > 0, mapSurfaceSize.height > 0 else {
+        let frame = visibleMapFrame
+        guard !frame.isEmpty, !mapSurfaceFrame.isEmpty else {
             setMapPosition(.rect(bounds), animated: true)
             return
         }
         // Let MapKit fit the bounds for this viewport, then ease to its camera.
         let framingMap = MKMapView(frame: CGRect(origin: .zero, size: mapSurfaceSize))
         if mapExpanded {
-            let bottom = min(expandedDockHeight, max(0, size.height - 144))
+            let bottom = min(expandedDockHeight, max(0, frame.height - 144))
             let padding = UIEdgeInsets(top: 56, left: 0, bottom: bottom, right: 0)
             framingMap.setVisibleMapRect(bounds, edgePadding: padding, animated: false)
         } else {
-            let horizontal = max(0, (mapSurfaceSize.width - size.width) / 2)
-            let vertical = max(0, (mapSurfaceSize.height - size.height) / 2)
-            framingMap.setVisibleMapRect(bounds, edgePadding: UIEdgeInsets(top: vertical, left: horizontal,
-                                                                           bottom: vertical, right: horizontal), animated: false)
+            framingMap.setVisibleMapRect(bounds, edgePadding: mapCrop(of: frame, in: mapSurfaceFrame), animated: false)
         }
         moveMap(to: MapCamera(framingMap.camera))
     }
@@ -1683,15 +1687,15 @@ struct ForecastsView: View {
     }
 
     private func revealParks(_ parks: [ForecastPark]) {
-        let size = visibleMapSize
-        guard let lastCamera, size.width > 0, size.height > 0 else { return }
+        let frame = visibleMapFrame
+        guard let lastCamera, !frame.isEmpty else { return }
         setMapPlanningMenu(false)
         let map = MKMapView(frame: CGRect(origin: .zero, size: mapSurfaceSize))
-        let side = (mapSurfaceSize.width - size.width) / 2 + min(90, size.width * 0.23)
-        let crop = (mapSurfaceSize.height - size.height) / 2
-        let bottom = mapExpanded ? min(expandedDockHeight + 28, size.height * 0.45) : 36
-        map.setVisibleMapRect(parkBounds(parks), edgePadding: UIEdgeInsets(top: crop + 78, left: side,
-                                                                         bottom: crop + bottom, right: side), animated: false)
+        let crop = mapCrop(of: frame, in: mapSurfaceFrame)
+        let side = min(90, frame.width * 0.23)
+        let bottom = mapExpanded ? min(expandedDockHeight + 28, frame.height * 0.45) : 36
+        map.setVisibleMapRect(parkBounds(parks), edgePadding: UIEdgeInsets(top: crop.top + 78, left: crop.left + side,
+                                                                         bottom: crop.bottom + bottom, right: crop.right + side), animated: false)
         var camera = MapCamera(map.camera)
         camera.distance = max(parkSummaryDistance * 1.05, min(camera.distance, lastCamera.distance * 0.82))
         revealedParks = (Set(parks.map(\.id)), camera.distance * 1.2)
@@ -1963,7 +1967,6 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
     struct Placement: Equatable {
         let clipFrame: CGRect
         let cornerRadius: CGFloat
-        let mapCenter: CGPoint
         let toolbarFrame: CGRect
         let rightToLeft: Bool
     }
@@ -1996,7 +1999,7 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
         let leadingHost: UIHostingController<Leading>
         let trailingHost: UIHostingController<Trailing>
         let dockHost: UIHostingController<Dock>
-        private let clipView = UIView()
+        private let clipView = MapClipView()
         private let dockClip = DockClipView()
         private var placement: Placement
         private var expanded: Bool
@@ -2020,6 +2023,7 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             clipView.layer.cornerCurve = .continuous
             view.addSubview(clipView)
             attach(host, to: clipView)
+            clipView.mapHost = host.view
             dockClip.clipsToBounds = true
             clipView.addSubview(dockClip)
             attach(dockHost, to: dockClip)
@@ -2080,7 +2084,8 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             let clip = placement.clipFrame
             clipView.frame = clip
             clipView.layer.cornerRadius = placement.cornerRadius
-            host.view.center = CGPoint(x: placement.mapCenter.x - clip.minX, y: placement.mapCenter.y - clip.minY)
+            // Counter the clip's movement so the map stays centered on the screen.
+            host.view.center = CGPoint(x: view.bounds.midX - clip.minX, y: view.bounds.midY - clip.minY)
 
             let toolbar = placement.toolbarFrame
             let left = toolbar.minX - clip.minX + 10
@@ -2095,6 +2100,29 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             dockClip.frame = CGRect(x: -clip.minX, y: dockTop - clip.minY,
                                     width: screen.width, height: screen.maxY - dockTop)
             dockHost.view.center = CGPoint(x: screen.midX, y: screen.midY - dockTop)
+        }
+
+        private final class MapClipView: UIView {
+            weak var mapHost: UIView?
+            private weak var nativeMap: MKMapView?
+
+            override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+                let hit = super.hitTest(point, with: event)
+                guard let mapHost, hit === mapHost else { return hit }
+
+                // The hosting view receives touches in the inset margins. Pass them
+                // through to the native map when they are inside the rounded window.
+                if nativeMap?.isDescendant(of: mapHost) != true {
+                    nativeMap = findMap(in: mapHost)
+                }
+                guard let nativeMap else { return hit }
+                return nativeMap.hitTest(convert(point, to: nativeMap), with: event) ?? hit
+            }
+
+            private func findMap(in view: UIView) -> MKMapView? {
+                if let map = view as? MKMapView { return map }
+                return view.subviews.lazy.compactMap { self.findMap(in: $0) }.first
+            }
         }
 
         private final class DockClipView: UIView {
