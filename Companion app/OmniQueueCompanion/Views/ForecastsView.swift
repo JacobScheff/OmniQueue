@@ -527,14 +527,8 @@ struct ForecastsView: View {
                     let window = RoundedRectangle(cornerRadius: cornerRadius)
                         .size(bounds.size)
                         .offset(x: bounds.minX, y: bounds.minY)
-                    let insets = mapExpanded ? safeArea : EdgeInsets()
                     let rightToLeft = layoutDirection == .rightToLeft
-                    let leftInset = rightToLeft ? insets.trailing : insets.leading
-                    let rightInset = rightToLeft ? insets.leading : insets.trailing
-                    let toolbarFrame = CGRect(x: frame.minX + leftInset, y: frame.minY + insets.top,
-                                              width: max(0, frame.width - leftInset - rightInset),
-                                              height: max(0, frame.height - insets.top - insets.bottom))
-                    let landscape = screen.width > screen.height
+                    let toolbarFrame = frame.offsetBy(dx: 0, dy: mapExpanded ? safeArea.top : 0)
                     let inspection = forecastRide
                     let duration = reduceMotion ? 0 : 0.42
 
@@ -543,9 +537,7 @@ struct ForecastsView: View {
                             content: mapSurface(park, crop: mapCrop(of: frame, in: screen), safeArea: safeArea),
                             leadingControls: mapLeadingControls(park),
                             trailingControls: mapResizeButton,
-                            dock: expandedMapDock(park, inspection: inspection, landscape: landscape,
-                                                  bottomInset: safeArea.bottom)
-                                .padding(.trailing, inspection == nil ? safeArea.trailing : 0)
+                            dock: expandedMapDock(park, inspection: inspection, bottomInset: safeArea.bottom)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                                 .ignoresSafeArea(.container)
                                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection?.id),
@@ -586,8 +578,7 @@ struct ForecastsView: View {
             let data = store.data[item.id]
             return ParkPins(park: item, snapshot: waitSnapshot(data), rides: data?.rides ?? [])
         }
-        let landscape = mapSurfaceSize.width > mapSurfaceSize.height
-        let sidePadding = max(crop.left, crop.right, safeArea.bottom > 0 && !landscape ? 6 : 0)
+        let sidePadding = max(crop.left, crop.right, safeArea.bottom > 0 ? 6 : 0)
         let verticalPadding = min(max(crop.bottom, safeArea.bottom - 14), mapSurfaceSize.height / 2)
         return MapReader { proxy in
             let badges = clusterParkBadges(mapBadges(pins, itinerary: mapRoute), proxy: proxy)
@@ -643,31 +634,24 @@ struct ForecastsView: View {
             .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }
 
-    private func expandedMapDock(_ park: ForecastPark, inspection: RideSelection?,
-                                 landscape: Bool, bottomInset: CGFloat) -> some View {
+    private func expandedMapDock(_ park: ForecastPark, inspection: RideSelection?, bottomInset: CGFloat) -> some View {
         VStack(alignment: .trailing, spacing: 8) {
-            if landscape, inspection == nil, !showingRoute {
+            if let inspection {
+                rideForecastPopup(inspection, expanded: true)
+                timelineCard(inspection.park, compact: true, inspecting: true)
+            } else if showingRoute {
+                routePanel(park, overMap: true)
+                if showsRouteTimeline { timelineCard(park, compact: true) }
+            } else {
                 mapPlanningMenu(park)
-                    .padding(.trailing, 12)
+                timelineCard(park, compact: true)
             }
-            VStack(alignment: .trailing, spacing: 8) {
-                if let inspection {
-                    rideForecastPopup(inspection, expanded: true)
-                    timelineCard(inspection.park, compact: true, inspecting: true)
-                } else if showingRoute {
-                    routePanel(park, overMap: true, landscape: landscape)
-                    if showsRouteTimeline { timelineCard(park, compact: true) }
-                } else {
-                    if !landscape { mapPlanningMenu(park) }
-                    timelineCard(park, compact: true)
-                }
-            }
-            .frame(maxWidth: 440)
-            // Keep MapKit’s attribution below the dock in portrait and beside it in landscape.
-            .padding(.horizontal, landscape ? 108 : 12)
-            .frame(maxWidth: .infinity)
         }
-        .padding(.bottom, landscape ? 4 : mapAttributionClearance + bottomInset)
+        .frame(maxWidth: 440)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        // Keep MapKit’s attribution visible and tappable below the dock.
+        .padding(.bottom, mapAttributionClearance + bottomInset)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
             expandedDockHeight = height
         }
@@ -1158,7 +1142,7 @@ struct ForecastsView: View {
     }
 
     @ViewBuilder
-    private func routePanel(_ park: ForecastPark, overMap: Bool = false, landscape: Bool = false) -> some View {
+    private func routePanel(_ park: ForecastPark, overMap: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: overMap ? 22 : 18)
         let route = mapRoute
         let panel = VStack(alignment: .leading, spacing: overMap ? 4 : 8) {
@@ -1166,7 +1150,7 @@ struct ForecastsView: View {
             if let route {
                 if overMap {
                     if !showsRouteTimeline { routeWaitTime(park) }
-                    let limit: CGFloat = landscape ? 116 : 230
+                    let limit: CGFloat = 230
                     ScrollView {
                         routeSchedule(route, park: park, overMap: true)
                             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { routeDetailsHeight = $0 }
