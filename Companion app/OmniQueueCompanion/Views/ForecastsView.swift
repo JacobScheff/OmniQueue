@@ -44,6 +44,38 @@ struct ForecastsView: View {
         var id: String { park.id }
     }
 
+    private struct MapBadge: Identifiable {
+        enum Content {
+            case park(ParkPins)
+            case cluster([ForecastPark])
+            case ride(ForecastPark, ForecastRide, ForecastReading, WaitSource)
+            case stop(PlannerMapRoute.Stop)
+        }
+
+        let id: String
+        let title: String
+        let coordinate: CLLocationCoordinate2D
+        let content: Content
+
+        var isParkLabel: Bool {
+            switch content {
+            case .park, .cluster: true
+            case .ride, .stop: false
+            }
+        }
+
+        func anchor(for offset: CGSize, visualSize: CGSize) -> UnitPoint {
+            // MapKit anchors the whole button, including its invisible touch padding.
+            let size: CGSize
+            switch content {
+            case .park, .cluster: size = visualSize
+            case .ride: size = CGSize(width: visualSize.width, height: max(44, visualSize.height))
+            case .stop: size = CGSize(width: max(44, visualSize.width), height: max(44, visualSize.height))
+            }
+            return UnitPoint(x: 0.5 - offset.width / size.width, y: 0.5 - offset.height / size.height)
+        }
+    }
+
     private enum RouteStopSelection: Equatable {
         case ride(String)
         case exit
@@ -131,10 +163,14 @@ struct ForecastsView: View {
     private var visibleMapSize: CGSize { mapExpanded ? mapSurfaceSize : previewMapFrame.size }
     @State private var mapSurfaceSize: CGSize = .zero
     @State private var expandedDockHeight: CGFloat = 0
+    @State private var badgeSizes: [String: CGSize] = [:]
     @State private var lastCamera: MapCamera?
     @State private var cameraFlight: CameraFlight?
     @State private var viewport: MKCoordinateRegion?
+    private let parkSummaryDistance: CLLocationDistance = 22_000
+    private let initialParkBadgeSize = CGSize(width: 140, height: 46)
     @State private var showsParkSummaries = false
+    @State private var revealedParks: (ids: Set<String>, maximumDistance: CLLocationDistance)?
     @State private var mapExpanded = false
     @State private var showsMapPlanningMenu = false
     @State private var aerial = true
@@ -521,13 +557,15 @@ struct ForecastsView: View {
         let sideCrop = max(0, (mapSurfaceSize.width - size.width) / 2)
         let verticalCrop = max(0, (mapSurfaceSize.height - size.height) / 2)
         return MapReader { proxy in
-            mapTiles(park, pins: pins, proxy: proxy)
+            let badges = clusterParkBadges(mapBadges(pins, itinerary: mapRoute), proxy: proxy)
+            mapTiles(park, pins: pins, badges: badges.filter { !$0.isParkLabel }, proxy: proxy)
                 // Keep native attribution and its tap target inside the visible part of the map.
                 .safeAreaPadding(.top, verticalCrop)
                 .safeAreaPadding(.trailing, sideCrop)
                 .safeAreaPadding(.leading, sideCrop + (bottomInset > 0 && !landscape ? 6 : 0))
                 .safeAreaPadding(.bottom, verticalCrop + max(0, bottomInset - 14))
                 .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
+                .overlay { parkLabels(badges.filter(\.isParkLabel), proxy: proxy) }
                 .background {
                     ForecastMapTapObserver(onTap: inspection != nil || dismissPlanningOnTap ? {
                         if dismissPlanningOnTap { setMapPlanningMenu(false) }
@@ -734,11 +772,157 @@ struct ForecastsView: View {
         mapExpanded.toggle()
     }
 
-    private func mapTiles(_ park: ForecastPark, pins: [ParkPins], proxy: MapProxy) -> some View {
+    private func mapBadges(_ pins: [ParkPins], itinerary: PlannerMapRoute?) -> [MapBadge] {
+        var badges: [MapBadge] = []
+        let scheduled = Set(itinerary?.stops.compactMap(\.rideID) ?? [])
+        if !showsParkSummaries, let itinerary {
+            for pin in itinerary.pins {
+                badges.append(MapBadge(id: "stop/\(pin.id)", title: pin.stop.label,
+                                       coordinate: pin.coordinate, content: .stop(pin.stop)))
+            }
+        }
+        for group in pins {
+            if showsParkSummaries || (group.rides.isEmpty && group.park.entityID != routePark) {
+                badges.append(MapBadge(id: "park/\(group.id)", title: group.park.name,
+                                       coordinate: coordinate(group.park), content: .park(group)))
+            } else if let snapshot = group.snapshot {
+                for ride in group.rides {
+                    guard group.park.entityID != routePark || !scheduled.contains(ride.id),
+                          let point = ride.coordinate, let reading = snapshot.readings[ride.id], reading.isComparable else { continue }
+                    badges.append(MapBadge(id: "ride/\(group.id)/\(ride.id)", title: ride.name,
+                                           coordinate: CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude),
+                                           content: .ride(group.park, ride, reading, snapshot.source)))
+                }
+            }
+        }
+        return badges
+    }
+
+    private func clusterParkBadges(_ badges: [MapBadge], proxy: MapProxy) -> [MapBadge] {
+        // Keep individual park names throughout city and metro-area views.
+        let individualParkDistance: CLLocationDistance = 250_000
+        guard showsParkSummaries, let distance = lastCamera?.distance, distance > individualParkDistance else { return badges }
+        var parks: [String: ForecastPark] = [:]
+        var items: [MapLabelLayout.Item] = []
+        for badge in badges {
+            guard case .park(let group) = badge.content,
+                  let center = proxy.convert(badge.coordinate, to: .local), center.x.isFinite, center.y.isFinite else { continue }
+            if let revealedParks, distance <= revealedParks.maximumDistance, revealedParks.ids.contains(group.id) { continue }
+            let size = badgeSizes[badge.id] ?? initialParkBadgeSize
+            let frame = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
+            items.append(MapLabelLayout.Item(id: badge.id, frame: frame, placement: .park))
+            parks[badge.id] = group.park
+        }
+        // Gradually tighten the label spacing allowance beyond the metro view.
+        let maximumOffset = max(5, 12_000 * mapSurfaceSize.height / (distance - individualParkDistance))
+        let clusters = MapLabelLayout.crowdedParks(items, maximumOffset: maximumOffset) { a, b in
+            guard let first = parks[a], let second = parks[b] else { return false }
+            return MKMapPoint(coordinate(first)).distance(to: MKMapPoint(coordinate(second))) < 100_000
+        }
+        guard !clusters.isEmpty else { return badges }
+        let collapsed = Set(clusters.joined())
+        var result = badges.filter { !collapsed.contains($0.id) }
+        for ids in clusters {
+            let members = ids.compactMap { parks[$0] }
+            let bounds = parkBounds(members)
+            let center = MKMapPoint(x: bounds.midX, y: bounds.midY).coordinate
+            result.append(MapBadge(id: ids.joined(separator: "|"), title: "\(members.count) Parks",
+                                   coordinate: center, content: .cluster(members)))
+        }
+        return result
+    }
+
+    private func parkLabels(_ badges: [MapBadge], proxy: MapProxy) -> some View {
+        let visible = CGRect(origin: .zero, size: mapSurfaceSize).insetBy(dx: -160, dy: -100)
+        let projected = badges.compactMap { badge -> (badge: MapBadge, point: CGPoint)? in
+            guard let point = proxy.convert(badge.coordinate, to: .local), visible.contains(point) else { return nil }
+            // A coordinate on the back of the globe can project onto the visible hemisphere.
+            if let camera = lastCamera, camera.distance > 1_000_000 {
+                guard let surface = proxy.convert(point, from: .local),
+                      MKMapPoint(surface).distance(to: MKMapPoint(badge.coordinate)) < camera.distance * 0.01 else { return nil }
+            }
+            return (badge, point)
+        }
+        return ParkBadgeLayout(ids: projected.map { $0.badge.id }, points: projected.map(\.point)) {
+            ForEach(projected.map(\.badge)) { badge in
+                switch badge.content {
+                case .park(let group):
+                    Button { jump(to: group.park) } label: {
+                        measuredBadge(parkPin(group), id: badge.id)
+                    }
+                    .accessibilityIdentifier("park-badge-\(group.id)")
+                case .cluster(let members):
+                    Button { revealParks(members) } label: {
+                        Text(badge.title)
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize()
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(.regularMaterial, in: .rect(cornerRadius: 12))
+                            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.65)) }
+                    }
+                    .accessibilityHint("Zooms in to show individual parks")
+                    .accessibilityIdentifier("park-cluster-\(members.count)")
+                case .ride, .stop:
+                    EmptyView()
+                }
+            }
+        }
+        .buttonStyle(MapAnnotationTapStyle())
+        .transaction { $0.animation = nil }
+    }
+
+    private func badgeLayout(_ badges: [MapBadge], proxy: MapProxy)
+        -> (anchors: [String: UnitPoint], frames: [String: CGRect]) {
+        // The continuous camera updates invalidate this projection during pans, zooms and rotation.
+        guard lastCamera != nil else { return ([:], [:]) }
+        let projected = badges.compactMap { badge -> (badge: MapBadge, item: MapLabelLayout.Item)? in
+            guard let center = proxy.convert(badge.coordinate, to: .local),
+                  center.x.isFinite, center.y.isFinite else { return nil }
+            let initialSize: CGSize
+            let placement: MapLabelLayout.Placement
+            let attraction = MapLabelLayout.Placement.attraction(latitude: badge.coordinate.latitude,
+                                                                longitude: badge.coordinate.longitude)
+            switch badge.content {
+            case .park, .cluster:
+                return nil
+            case .ride:
+                initialSize = CGSize(width: 44, height: 24)
+                placement = attraction
+            case .stop(let stop):
+                initialSize = CGSize(width: 64, height: 30)
+                placement = stop.rideID == nil ? .fixed : attraction
+            }
+            let size = badgeSizes[badge.id] ?? initialSize
+            let frame = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                               width: size.width, height: size.height)
+            return (badge, MapLabelLayout.Item(id: badge.id, frame: frame, placement: placement))
+        }
+        let frames = MapLabelLayout.frames(for: projected.map(\.item))
+        var anchors: [String: UnitPoint] = [:]
+        for (badge, item) in projected {
+            guard let frame = frames[item.id] else { continue }
+            let offset = CGSize(width: frame.midX - item.frame.midX, height: frame.midY - item.frame.midY)
+            if abs(offset.width) > 0.01 || abs(offset.height) > 0.01 {
+                anchors[item.id] = badge.anchor(for: offset, visualSize: frame.size)
+            }
+        }
+        return (anchors, frames)
+    }
+
+    private func measuredBadge(_ content: some View, id: String) -> some View {
+        content.onGeometryChange(for: CGSize.self, of: { $0.size }) { rememberBadgeSize($0, id: id) }
+    }
+
+    private func rememberBadgeSize(_ size: CGSize, id: String) {
+        if size.width > 0, size.height > 0, badgeSizes[id] != size { badgeSizes[id] = size }
+    }
+
+    private func mapTiles(_ park: ForecastPark, pins: [ParkPins], badges: [MapBadge], proxy: MapProxy) -> some View {
         let itinerary = mapRoute
-        let scheduledRideIDs = Set(itinerary?.stops.compactMap(\.rideID) ?? [])
         let selectedSlot = highlightedRouteSlot
-        let titleIDs = routeTitleIDs(itinerary?.pins ?? [], selectedSlot: selectedSlot, proxy: proxy)
+        let layout = badgeLayout(badges, proxy: proxy)
+        let titleIDs = routeTitleIDs(itinerary?.pins ?? [], selectedSlot: selectedSlot, badgeFrames: layout.frames)
         let parkSnapshot = pins.first { $0.park.id == park.id }?.snapshot
         return Map(position: $mapCamera, interactionModes: .all) {
             if let itinerary {
@@ -755,14 +939,6 @@ struct ForecastsView: View {
                         .accessibilityLabel("Starting point")
                 }
                 .annotationTitles(.hidden)
-                if !showsParkSummaries {
-                    ForEach(itinerary.pins) { pin in
-                        Annotation(pin.stop.label, coordinate: pin.coordinate) {
-                            routeRideMarker(pin.stop, park: park, snapshot: parkSnapshot, isSelected: pin.stop.slot == selectedSlot)
-                        }
-                        .annotationTitles(titleIDs.contains(pin.id) ? .visible : .hidden)
-                    }
-                }
             }
             if location.authorized, let fix = location.fix {
                 Annotation("Your location", coordinate: fix.coordinate) {
@@ -770,28 +946,26 @@ struct ForecastsView: View {
                 }
                 .annotationTitles(.hidden)
             }
-            ForEach(pins) { group in
-                if showsParkSummaries || (group.rides.isEmpty && group.park.entityID != routePark) {
-                    Annotation(group.park.name, coordinate: coordinate(group.park)) {
-                        Button { jump(to: group.park) } label: { parkPin(group) }
-                            .buttonStyle(MapAnnotationTapStyle())
-                    }
-                } else if let snapshot = group.snapshot {
-                    ForEach(group.rides) { ride in
-                        if (group.park.entityID != routePark || !scheduledRideIDs.contains(ride.id)),
-                           let point = ride.coordinate, let reading = snapshot.readings[ride.id], reading.isComparable {
-                            Annotation(ride.name, coordinate: CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)) {
-                                Button {
-                                    showRideForecast(ride, park: group.park)
-                                } label: {
-                                    WaitBadge(reading: reading, source: snapshot.source, compact: true)
-                                        .frame(minHeight: 44)
-                                }
-                                .buttonStyle(MapAnnotationTapStyle())
-                                .accessibilityLabel("\(ride.name), \(reading.label), \(snapshot.source.rawValue)")
-                            }
+            ForEach(badges) { badge in
+                let anchor = layout.anchors[badge.id] ?? .center
+                switch badge.content {
+                case .park, .cluster:
+                    EmptyMapContent()
+                case let .ride(ridePark, ride, reading, source):
+                    Annotation(badge.title, coordinate: badge.coordinate, anchor: anchor) {
+                        Button { showRideForecast(ride, park: ridePark) } label: {
+                            measuredBadge(WaitBadge(reading: reading, source: source, compact: true), id: badge.id)
+                                .frame(minHeight: 44)
                         }
+                        .buttonStyle(MapAnnotationTapStyle())
+                        .accessibilityLabel("\(ride.name), \(reading.label), \(source.rawValue)")
                     }
+                case .stop(let stop):
+                    Annotation(badge.title, coordinate: badge.coordinate, anchor: anchor) {
+                        routeRideMarker(stop, park: park, snapshot: parkSnapshot,
+                                        isSelected: stop.slot == selectedSlot, badgeID: badge.id)
+                    }
+                    .annotationTitles(titleIDs.contains(stop.place) ? .visible : .hidden)
                 }
             }
         }
@@ -803,6 +977,7 @@ struct ForecastsView: View {
         .onMapCameraChange(frequency: .continuous) { context in
             if mapExpanded, mapCamera.positionedByUser { setMapPlanningMenu(false) }
             lastCamera = context.camera
+            showsParkSummaries = context.camera.distance > parkSummaryDistance
             if location.authorized, location.mapHeading != context.camera.heading {
                 location.mapHeading = context.camera.heading
             }
@@ -897,15 +1072,15 @@ struct ForecastsView: View {
         moveMap(to: MapCamera(framingMap.camera))
     }
 
-    private func routeTitleIDs(_ pins: [PlannerMapRoute.Pin], selectedSlot: Int?, proxy: MapProxy) -> Set<Int> {
+    private func routeTitleIDs(_ pins: [PlannerMapRoute.Pin], selectedSlot: Int?, badgeFrames: [String: CGRect]) -> Set<Int> {
         let selected = pins.first { $0.stop.slot == selectedSlot }
         var visible = Set([selected?.id].compactMap { $0 })
         guard viewport != nil else { return visible }
         // Give the selected name priority where several stops are close together.
         let frames = pins.compactMap { pin in
-            proxy.convert(pin.coordinate, to: .local).map { point in
-                (id: pin.id, title: CGRect(x: point.x - 64, y: point.y + 20, width: 128, height: 38),
-                 badge: CGRect(x: point.x - 30, y: point.y - 12, width: 60, height: 24))
+            badgeFrames["stop/\(pin.id)"].map { badge in
+                (id: pin.id, title: CGRect(x: badge.midX - 64, y: badge.midY + max(22, badge.height / 2),
+                                           width: 128, height: 38), badge: badge)
             }
         }
         var titles = frames.filter { $0.id == selected?.id }.map(\.title)
@@ -930,7 +1105,7 @@ struct ForecastsView: View {
     }
 
     private func routeRideMarker(_ stop: PlannerMapRoute.Stop, park: ForecastPark, snapshot: WaitSnapshot?,
-                                 isSelected: Bool) -> some View {
+                                 isSelected: Bool, badgeID: String) -> some View {
         let reading = stop.rideID.flatMap { snapshot?.readings[$0] }.flatMap { $0.isComparable ? $0 : nil }
         return Button {
             selectRouteStop(stop, park: park, center: !isSelected || stop.rideID == nil)
@@ -964,6 +1139,7 @@ struct ForecastsView: View {
             .overlay {
                 if isSelected { Capsule().strokeBorder(routeBlue, lineWidth: 2) }
             }
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { rememberBadgeSize($0, id: badgeID) }
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -1491,11 +1667,41 @@ struct ForecastsView: View {
         waitTimeSelection = WaitTimeSelection(timestamp: nearest)
     }
 
+    private func parkBounds(_ parks: [ForecastPark]) -> MKMapRect {
+        var bounds = MKMapRect.null
+        for park in parks {
+            var point = MKMapPoint(coordinate(park))
+            if !bounds.isNull {
+                let world = MKMapRect.world.width
+                point.x -= ((point.x - bounds.midX) / world).rounded() * world
+            }
+            bounds = bounds.union(MKMapRect(origin: point, size: MKMapSize(width: 1, height: 1)))
+        }
+        return bounds
+    }
+
+    private func revealParks(_ parks: [ForecastPark]) {
+        let size = visibleMapSize
+        guard let lastCamera, size.width > 0, size.height > 0 else { return }
+        setMapPlanningMenu(false)
+        let map = MKMapView(frame: CGRect(origin: .zero, size: mapSurfaceSize))
+        let side = (mapSurfaceSize.width - size.width) / 2 + min(90, size.width * 0.23)
+        let crop = (mapSurfaceSize.height - size.height) / 2
+        let bottom = mapExpanded ? min(expandedDockHeight + 28, size.height * 0.45) : 36
+        map.setVisibleMapRect(parkBounds(parks), edgePadding: UIEdgeInsets(top: crop + 78, left: side,
+                                                                         bottom: crop + bottom, right: side), animated: false)
+        var camera = MapCamera(map.camera)
+        camera.distance = max(parkSummaryDistance * 1.05, min(camera.distance, lastCamera.distance * 0.82))
+        revealedParks = (Set(parks.map(\.id)), camera.distance * 1.2)
+        moveMap(to: camera)
+    }
+
     private func jump(to park: ForecastPark, animated: Bool = true) {
         setMapPlanningMenu(false)
         if forecastRide?.park.id != park.id { forecastRide = nil }
         if routePark != park.entityID { hideRoute() }
         focusedParkID = park.id
+        revealedParks = nil
         viewport = nil
         showsParkSummaries = false
         moveMap(to: defaultCamera(park), animated: animated)
@@ -1505,7 +1711,9 @@ struct ForecastsView: View {
         lastCamera = context.camera
         guard cameraFlight == nil else { return }
         viewport = context.region
-        showsParkSummaries = context.camera.distance > 22_000
+        if let revealedParks, context.camera.distance > revealedParks.maximumDistance {
+            self.revealedParks = nil
+        }
         guard positionedByUser, !showsParkSummaries, !showingRoute else { return }
         focusPark(near: context.camera.centerCoordinate)
     }
@@ -1711,6 +1919,31 @@ private struct ForecastLocationMarker: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Your location")
         .accessibilityIdentifier("current-location-marker")
+    }
+}
+
+private struct ParkBadgeLayout: Layout {
+    let ids: [String]
+    let points: [CGPoint]
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let items = zip(subviews, zip(ids, points)).map { view, pin in
+            let (id, point) = pin
+            let size = view.sizeThatFits(.unspecified)
+            let frame = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                               width: size.width, height: size.height)
+            return MapLabelLayout.Item(id: id, frame: frame, placement: .park)
+        }
+        let frames = MapLabelLayout.frames(for: items)
+        for (view, id) in zip(subviews, ids) {
+            guard let frame = frames[id] else { continue }
+            view.place(at: CGPoint(x: bounds.minX + frame.midX, y: bounds.minY + frame.midY),
+                       anchor: .center, proposal: ProposedViewSize(frame.size))
+        }
     }
 }
 

@@ -37,6 +37,7 @@
 		8B0400000000000000000050 /* AppLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000004F /* AppLinks.swift */; };
 		8B0400000000000000000064 /* ForecastRouteEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000063 /* ForecastRouteEditor.swift */; };
 		8B0400000000000000000053 /* ForecastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000052 /* ForecastsView.swift */; };
+		8B040000000000000000006C /* MapLabelLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000006B /* MapLabelLayout.swift */; };
 		8B0400000000000000000055 /* ForecastClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000054 /* ForecastClient.swift */; };
 		8B0400000000000000000062 /* ForecastRouteSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000061 /* ForecastRouteSearch.swift */; };
 		8B0400000000000000000058 /* ForecastMapData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000057 /* ForecastMapData.swift */; };
@@ -76,6 +77,7 @@
 		8B040000000000000000004F /* AppLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLinks.swift; sourceTree = "<group>"; };
 		8B0400000000000000000063 /* ForecastRouteEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastRouteEditor.swift; sourceTree = "<group>"; };
 		8B0400000000000000000052 /* ForecastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastsView.swift; sourceTree = "<group>"; };
+		8B040000000000000000006B /* MapLabelLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapLabelLayout.swift; sourceTree = "<group>"; };
 		8B0400000000000000000054 /* ForecastClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastClient.swift; sourceTree = "<group>"; };
 		8B0400000000000000000056 /* ForecastConfig.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ForecastConfig.plist; sourceTree = "<group>"; };
 		8B0400000000000000000061 /* ForecastRouteSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastRouteSearch.swift; sourceTree = "<group>"; };
@@ -177,6 +179,7 @@
 				8B0400000000000000000041 /* RidesView.swift */,
 				8B0400000000000000000043 /* RootView.swift */,
 				8B0400000000000000000052 /* ForecastsView.swift */,
+				8B040000000000000000006B /* MapLabelLayout.swift */,
 				8B0400000000000000000063 /* ForecastRouteEditor.swift */,
 				8B0400000000000000000059 /* ForecastRideDetail.swift */,
 				8B0400000000000000000069 /* LightningLaneGuideView.swift */,
@@ -310,6 +313,7 @@
 				8B0400000000000000000042 /* RidesView.swift in Sources */,
 				8B0400000000000000000044 /* RootView.swift in Sources */,
 				8B0400000000000000000053 /* ForecastsView.swift in Sources */,
+				8B040000000000000000006C /* MapLabelLayout.swift in Sources */,
 				8B0400000000000000000064 /* ForecastRouteEditor.swift in Sources */,
 				8B040000000000000000005A /* ForecastRideDetail.swift in Sources */,
 				8B040000000000000000006A /* LightningLaneGuideView.swift in Sources */,
