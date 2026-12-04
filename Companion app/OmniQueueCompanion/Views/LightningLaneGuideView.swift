@@ -31,69 +31,131 @@ struct LightningLaneGuideView: View {
 
     private var schedule: some View {
         let attractions = matchingAttractions
-        return List {
-            Section {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(park.name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    Text(park.timeZone.localizedName(for: .generic, locale: .current) ?? park.timezone)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    if search.isEmpty {
-                        Text("These are the times when additional same-day reservations have appeared.")
-                            .font(.subheadline)
+        return ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(park.name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        Text(park.timeZone.localizedName(for: .generic, locale: .current) ?? park.timezone)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        if search.isEmpty {
+                            Text("These are the times when additional same-day reservations have appeared.")
+                                .font(.subheadline)
+                        }
                     }
-                }
-                .padding(.vertical, 5)
-            }
-            if attractions.isEmpty {
-                ContentUnavailableView.search(text: query)
-            } else {
-                ForEach(LightningLaneGuide.Pass.allCases) { pass in
-                    let rides = attractions.filter { $0.pass == pass }
-                    if !rides.isEmpty {
-                        Section(pass.rawValue) {
-                            ForEach(rides) { ride in
-                                LightningLaneDropRow(ride: ride)
+                    .padding(16)
+                    .dropSectionBackground()
+
+                    if attractions.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    } else {
+                        ForEach(LightningLaneGuide.Pass.allCases) { pass in
+                            let rides = attractions.filter { $0.pass == pass }
+                            if !rides.isEmpty {
+                                dropSection(pass.rawValue) {
+                                    ForEach(rides) { ride in
+                                        if ride.id != rides.first?.id { Divider().padding(.leading, 16) }
+                                        LightningLaneDropRow(ride: ride) { anchor in
+                                            reader.scrollTo(ride.id, anchor: anchor)
+                                        }
+                                    }
+                                }
                             }
+                        }
+                        dropSection("About the drop times") {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("TouringPlans tracks recurring availability. Drops can vary with crowds, ride operations, and park hours. The published data gives the observed minutes without reservation counts or daily success rates.")
+                                Divider()
+                                Text("Sources checked \(LightningLaneGuide.checkedOn)")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                ForEach(guide.sources + [LightningLaneGuide.methodology]) { source in
+                                    Divider()
+                                    DropSourceLink(source: source)
+                                }
+                            }
+                            .padding(16)
                         }
                     }
                 }
-            }
-            if !attractions.isEmpty {
-                Section("About the drop times") {
-                    Text("TouringPlans tracks recurring availability. Drops can vary with crowds, ride operations, and park hours. The published data gives the observed minutes without reservation counts or daily success rates.")
-                    Text("Sources checked \(LightningLaneGuide.checkedOn)")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    ForEach(guide.sources + [LightningLaneGuide.methodology]) { source in
-                        DropSourceLink(source: source)
-                    }
-                }
+                .padding(16)
             }
         }
-        .listStyle(.insetGrouped)
+        .background(Color(.systemGroupedBackground))
         .accessibilityIdentifier("lightning-lane-guide")
+    }
+
+    private func dropSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, 16)
+            VStack(alignment: .leading, spacing: 0, content: content)
+                .dropSectionBackground()
+        }
+    }
+}
+
+private extension View {
+    func dropSectionBackground() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 }
 
 private struct LightningLaneDropRow: View {
     let ride: LightningLaneGuide.Attraction
+    let reveal: (UnitPoint) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     @ScaledMetric(relativeTo: .subheadline) private var timeWidth = 85.0
+    @State private var isExpanded = false
+    @State private var timesHeight: CGFloat = 0
+    @State private var revealAnchor: UnitPoint?
+
+    private var motion: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.32) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if ride.windows.contains(where: { $0.interval != nil }) {
-                DisclosureGroup {
-                    ForEach(ride.windows.indices, id: \.self) { index in
-                        let window = ride.windows[index]
-                        if window.interval != nil {
-                            timeGrid(window.timeLabels).padding(.top, 8)
+                VStack(alignment: .leading, spacing: 0) {
+                    Button {
+                        withAnimation(motion) {
+                            if !isExpanded, let revealAnchor { reveal(revealAnchor) }
+                            isExpanded.toggle()
+                        }
+                    } label: {
+                        HStack {
+                            summary
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .rotationEffect(.degrees(isExpanded ? (layoutDirection == .rightToLeft ? -90 : 90) : 0))
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                    .accessibilityHint(isExpanded ? "Hide individual drop times" : "Show individual drop times")
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(ride.windows.indices, id: \.self) { index in
+                            let window = ride.windows[index]
+                            if window.interval != nil { timeGrid(window.timeLabels) }
                         }
                     }
-                } label: {
-                    summary
+                    .padding(.top, 10)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { timesHeight = $0 }
+                    .frame(height: isExpanded ? timesHeight : 0, alignment: .top)
+                    .clipped()
+                    .accessibilityHidden(!isExpanded)
                 }
-                .accessibilityHint("Expand to see each drop time")
             } else {
                 summary
             }
@@ -101,12 +163,22 @@ private struct LightningLaneDropRow: View {
                 Text(note).font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(ride.sources) { source in
-                DropSourceLink(source: source)
-                    .font(.footnote)
-                    .buttonStyle(.borderless)
+                DropSourceLink(source: source).font(.footnote)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        // The top edge is a stable scroll target even while the row changes height.
+        .overlay(alignment: .top) {
+            Color.clear.frame(height: 1).id(ride.id).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .onGeometryChange(for: UnitPoint?.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return nil }
+            let expandedHeight = geometry.size.height + (isExpanded ? 0 : timesHeight)
+            guard expandedHeight > viewport.maxY else { return nil }
+            let topSpace = max(0, viewport.height - expandedHeight)
+            return UnitPoint(x: 0.5, y: topSpace / max(1, viewport.height - 1))
+        } action: { revealAnchor = $0 }
     }
 
     private var summary: some View {
