@@ -19,7 +19,6 @@ struct ForecastsView: View {
     private let previewMapHeight: CGFloat = 330
     private let timelineTrackInset = 6.0
     private let mapAttributionClearance = 36.0
-    private let routeStroke = StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
 
     private struct RideSelection: Identifiable {
         let park: ForecastPark
@@ -537,7 +536,7 @@ struct ForecastsView: View {
                 }
                 .overlay {
                     if let mapRoute, scenePhase == .active, !reduceMotion {
-                        RouteDirectionLights(route: mapRoute, proxy: proxy, stroke: routeStroke)
+                        RouteDirectionLights(route: mapRoute, proxy: proxy)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -673,8 +672,19 @@ struct ForecastsView: View {
             Button {
                 setMapPlanningMenu(!showsMapPlanningMenu)
             } label: {
-                control(showsMapPlanningMenu ? "Close route planning" : "Show route planning",
-                        icon: showsMapPlanningMenu ? "xmark" : "point.topleft.down.to.point.bottomright.curvepath")
+                control(showsMapPlanningMenu ? "Close route planning" : "Show route planning") {
+                    ZStack {
+                        Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                            .opacity(showsMapPlanningMenu ? 0 : 1)
+                        Image(systemName: "xmark")
+                            .opacity(showsMapPlanningMenu ? 1 : 0)
+                    }
+                    .transaction(value: showsMapPlanningMenu) { transaction in
+                        if !showsMapPlanningMenu {
+                            transaction.animation = reduceMotion ? nil : .easeOut(duration: 0.48)
+                        }
+                    }
+                }
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("map-planning-menu")
@@ -739,10 +749,9 @@ struct ForecastsView: View {
         let parkSnapshot = pins.first { $0.park.id == park.id }?.snapshot
         return Map(position: $mapCamera, interactionModes: .all) {
             if let itinerary {
-                // A second outline overlay can redraw ahead of the blue line during a pan.
                 ForEach(itinerary.legs) { leg in
-                    MapPolyline(leg.polyline)
-                        .stroke(routeBlue, style: routeStroke)
+                    MapPolygon(leg.footprint)
+                        .foregroundStyle(routeBlue)
                         .mapOverlayLevel(level: .aboveLabels)
                 }
                 Annotation("Starting point", coordinate: itinerary.origin, anchor: .top) {
@@ -1219,13 +1228,13 @@ struct ForecastsView: View {
         }
     }
 
-    @ViewBuilder
     private func control(_ title: String, icon: String) -> some View {
-        let label = Label {
-            Text(title)
-        } icon: {
-            Image(systemName: icon).contentTransition(.identity)
-        }
+        control(title) { Image(systemName: icon).contentTransition(.identity) }
+    }
+
+    @ViewBuilder
+    private func control(_ title: String, @ViewBuilder symbol: () -> some View) -> some View {
+        let label = Label { Text(title) } icon: { symbol() }
             .labelStyle(.iconOnly)
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(.primary)
@@ -1626,14 +1635,12 @@ private struct RouteDirectionLights: View {
     private let trace: RouteDistanceTrace
     private let markers: [CLLocationCoordinate2D]
     private let proxy: MapProxy
-    private let stroke: StrokeStyle
     @State private var startedAt = Date()
 
-    init(route: PlannerMapRoute, proxy: MapProxy, stroke: StrokeStyle) {
+    init(route: PlannerMapRoute, proxy: MapProxy) {
         trace = route.trace
         markers = [route.origin] + route.pins.map(\.coordinate)
         self.proxy = proxy
-        self.stroke = stroke
     }
 
     private static let pulseGradient = Gradient(stops: [
@@ -1679,7 +1686,12 @@ private struct RouteDirectionLights: View {
     private func drawPulse(from lower: Double, to upper: Double, in context: GraphicsContext) {
         for segment in trace.segments(from: lower, to: upper) {
             guard let start = proxy.convert(segment.start, to: .local),
-                  let end = proxy.convert(segment.end, to: .local), start != end else { continue }
+                  let end = proxy.convert(segment.end, to: .local), start != end,
+                  let edge = proxy.convert(segment.startEdge, to: .local) else { continue }
+            let dx = end.x - start.x, dy = end.y - start.y
+            let width = 2 * abs(dx * (edge.y - start.y) - dy * (edge.x - start.x)) / hypot(dx, dy)
+            guard width.isFinite, width > 0 else { continue }
+            let stroke = StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
             let length = segment.endDistance - segment.startDistance
             func point(at distance: Double) -> CGPoint {
                 let progress = (distance - segment.startDistance) / length

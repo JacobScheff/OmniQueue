@@ -287,9 +287,44 @@ struct PlannerMapRoute {
         let stop: Stop
     }
 
+    static let widthMeters: CLLocationDistance = 2
+
     struct Leg: Identifiable {
         let id: Int
-        let polyline: MKPolyline
+        let footprint: MKPolygon
+
+        init?(id: Int, path: [CLLocationCoordinate2D]) {
+            guard let first = path.first else { return nil }
+            let origin = MKMapPoint(first)
+            let width = PlannerMapRoute.widthMeters * MKMapPointsPerMeterAtLatitude(first.latitude)
+            // Stroke in local map coordinates to preserve precision at walkway scale.
+            let centerline = CGMutablePath()
+            centerline.move(to: .zero)
+            for coordinate in path.dropFirst() {
+                let point = MKMapPoint(coordinate)
+                centerline.addLine(to: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+            }
+            let stroke = centerline.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            let outline = stroke.flattened(threshold: width / 100).normalized()
+            var rings: [[MKMapPoint]] = []
+            outline.applyWithBlock { entry in
+                let element = entry.pointee
+                if element.type == .moveToPoint { rings.append([]) }
+                if element.type == .moveToPoint || element.type == .addLineToPoint {
+                    let point = element.points[0]
+                    rings[rings.count - 1].append(MKMapPoint(x: origin.x + point.x, y: origin.y + point.y))
+                }
+            }
+            // A continuous walk has one exterior. A loop can also enclose holes.
+            var polygons = rings.filter { $0.count >= 3 }.map { MKPolygon(points: $0, count: $0.count) }
+            guard let outer = polygons.indices.max(by: {
+                polygons[$0].boundingMapRect.width < polygons[$1].boundingMapRect.width
+            }) else { return nil }
+            let exterior = polygons.remove(at: outer)
+            footprint = polygons.isEmpty ? exterior : MKPolygon(points: exterior.points(), count: exterior.pointCount,
+                                                                 interiorPolygons: polygons)
+            self.id = id
+        }
     }
 
     let trace: RouteDistanceTrace
@@ -318,8 +353,7 @@ struct PlannerMapRoute {
             let path = plan.path(from: from, to: stop.place)
             guard path.count > 1 else { return nil }
             paths.append(path)
-            let polyline = MKPolyline(coordinates: path, count: path.count)
-            return Leg(id: stop.slot, polyline: polyline)
+            return Leg(id: stop.slot, path: path)
         }
         trace = RouteDistanceTrace(paths: paths)
     }
@@ -328,7 +362,7 @@ struct PlannerMapRoute {
 
     var bounds: MKMapRect {
         let points = [origin] + pins.map(\.coordinate)
-        let walkBounds = legs.reduce(MKMapRect.null) { $0.union($1.polyline.boundingMapRect) }
+        let walkBounds = legs.reduce(MKMapRect.null) { $0.union($1.footprint.boundingMapRect) }
         let rect = points.reduce(walkBounds) { bounds, coordinate in
             let point = MKMapPoint(coordinate)
             return bounds.union(MKMapRect(origin: point, size: MKMapSize(width: 0, height: 0)))
@@ -342,6 +376,7 @@ struct RouteDistanceTrace {
     struct Segment {
         let start: CLLocationCoordinate2D
         let end: CLLocationCoordinate2D
+        let startEdge: CLLocationCoordinate2D
         let startDistance: CLLocationDistance
         let endDistance: CLLocationDistance
     }
@@ -365,10 +400,16 @@ struct RouteDistanceTrace {
         var distance: CLLocationDistance = 0
         for path in paths {
             for (start, end) in zip(path, path.dropFirst()) {
-                let step = MKMapPoint(start).distance(to: MKMapPoint(end))
+                let a = MKMapPoint(start), b = MKMapPoint(end)
+                let step = a.distance(to: b)
                 guard step > 0 else { continue }
                 let next = distance + step
-                segments.append(Segment(start: start, end: end, startDistance: distance, endDistance: next))
+                let dx = b.x - a.x, dy = b.y - a.y
+                let halfWidth = PlannerMapRoute.widthMeters * MKMapPointsPerMeterAtLatitude(start.latitude) / 2
+                let scale = halfWidth / hypot(dx, dy)
+                let edge = MKMapPoint(x: a.x - dy * scale, y: a.y + dx * scale)
+                segments.append(Segment(start: start, end: end, startEdge: edge.coordinate,
+                                        startDistance: distance, endDistance: next))
                 distance = next
             }
         }

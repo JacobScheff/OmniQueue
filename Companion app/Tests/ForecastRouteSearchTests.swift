@@ -13,6 +13,7 @@ struct ForecastRouteSearchTests {
         try loadsForecastProbabilityFromService()
         queueEntryUsesOneForecastSnapshot()
         displaysSplitAndOvernightOperatingHours()
+        keepsRouteWidthInGroundMeters()
         findsSegmentsOverlappingEachRoutePulse()
         try followsOriginalWalkwayVertices()
         try preparesForecastsForAnUnbundledPark()
@@ -216,6 +217,24 @@ struct ForecastRouteSearchTests {
         }
         precondition(day(scheduled: []).operatingHours.isEmpty)
         precondition(day(scheduled: [36_000, 36_300, 86_100, 86_400]).operatingHours == [36_000..<36_600, 86_100..<86_700])
+    }
+
+    private static func keepsRouteWidthInGroundMeters() {
+        for latitude in [28.0, 48.0] {
+            let start = CLLocationCoordinate2D(latitude: latitude, longitude: -81)
+            let end = CLLocationCoordinate2D(latitude: latitude, longitude: -80.999)
+            let path = [start, end, start]
+            let leg = PlannerMapRoute.Leg(id: 0, path: path)!
+            let metersPerPoint = MKMetersPerMapPointAtLatitude(latitude)
+            let width = leg.footprint.boundingMapRect.height * metersPerPoint
+            precondition(abs(width - PlannerMapRoute.widthMeters) < 0.01)
+            let pulse = RouteDistanceTrace(paths: [path]).segments[0]
+            let center = MKMapPoint(pulse.start), edge = MKMapPoint(pulse.startEdge)
+            let halfWidth = hypot(edge.x - center.x, edge.y - center.y) * metersPerPoint
+            precondition(abs(halfWidth * 2 - width) < 0.01)
+            let loop = [start, end, CLLocationCoordinate2D(latitude: latitude + 0.001, longitude: end.longitude), start]
+            precondition(PlannerMapRoute.Leg(id: 0, path: loop)?.footprint.interiorPolygons?.count == 1)
+        }
     }
 
     private static func findsSegmentsOverlappingEachRoutePulse() {
