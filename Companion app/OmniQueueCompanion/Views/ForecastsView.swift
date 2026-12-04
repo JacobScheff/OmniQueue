@@ -683,6 +683,9 @@ struct ForecastsView: View {
     private func mapPlanningMenu(_ park: ForecastPark) -> some View {
         let hiddenOffset: CGFloat = showsMapPlanningMenu ? 0 : (layoutDirection == .leftToRight ? 1 : -1)
         let toggleSpacing: CGFloat = 8
+        let slide: Animation = showsMapPlanningMenu
+            ? .timingCurve(0.38, 0, 0.18, 1, duration: 0.54)
+            : .timingCurve(0.82, 0, 0.62, 1, duration: 0.54)
         return HStack(alignment: .bottom, spacing: toggleSpacing) {
             HStack(spacing: 8) {
                 mapPlanningAction(park, section: .visit)
@@ -732,6 +735,8 @@ struct ForecastsView: View {
             .zIndex(1)
         }
         .frame(maxWidth: 360, alignment: .trailing)
+        // Animate inside the hosted dock so the slide follows the menu state.
+        .animation(reduceMotion ? nil : slide, value: showsMapPlanningMenu)
     }
 
     @ViewBuilder
@@ -767,12 +772,7 @@ struct ForecastsView: View {
 
     private func setMapPlanningMenu(_ visible: Bool) {
         guard showsMapPlanningMenu != visible else { return }
-        let slide: Animation = visible
-            ? .timingCurve(0.38, 0, 0.18, 1, duration: 0.54)
-            : .timingCurve(0.82, 0, 0.62, 1, duration: 0.54)
-        withAnimation(reduceMotion ? nil : slide) {
-            showsMapPlanningMenu = visible
-        }
+        showsMapPlanningMenu = visible
     }
 
     private func toggleMapSize() {
