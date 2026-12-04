@@ -100,32 +100,47 @@ struct ForecastRideDetail: View {
         let start = Date(timeIntervalSince1970: TimeInterval(first))
         let end = Date(timeIntervalSince1970: TimeInterval(last))
         let selection = Date(timeIntervalSince1970: TimeInterval(selectedTime ?? now))
+        let peakWait = (recorded + forecast).compactMap { $0.reading.wait?.chartMinutes }.max() ?? 0
+        let peakRange = range.compactMap { $0.reading.p90?.chartMinutes }.max() ?? 0
+        let upperWait = Double((max(peakWait, peakRange, 0) / 10 + 1) * 10)
+        let domain = first...last
+        let plot = WaitChartPlot(
+            domain: domain, upperWait: upperWait,
+            recorded: recorded.compactMap { point in
+                point.reading.wait.map { (point.tick, $0.chartMinutes, $0.chartMinutes) }
+            },
+            forecast: forecast.compactMap { point in
+                point.reading.wait.map { (point.tick, $0.chartMinutes, $0.chartMinutes) }
+            },
+            range: range.compactMap { point in
+                guard let low = point.reading.p10, let high = point.reading.p90 else { return nil }
+                return (point.tick, low.chartMinutes, high.chartMinutes)
+            }
+        )
         return Chart {
+            // Keep the real samples in Charts for accessibility and draw the
+            // transition independently of Charts' automatic path animation.
             ForEach(range) { point in
                 if let low = point.reading.p10, let high = point.reading.p90 {
                     AreaMark(x: .value("Time", point.date), yStart: .value("10th percentile", low.chartMinutes),
                              yEnd: .value("90th percentile", high.chartMinutes), series: .value("Segment", point.segment))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(Color.indigo.opacity(0.16))
+                        .foregroundStyle(Color.clear)
                 }
             }
             ForEach(recorded) { point in
                 if let wait = point.reading.wait {
                     LineMark(x: .value("Time", point.date), y: .value("Recorded wait", wait.chartMinutes),
                              series: .value("Series", "Recorded \(point.segment)"))
-                        .foregroundStyle(Color.accentColor)
-                        .lineStyle(StrokeStyle(lineWidth: 2.3, lineJoin: .round))
+                        .foregroundStyle(Color.clear)
                     PointMark(x: .value("Time", point.date), y: .value("Recorded wait", wait.chartMinutes))
-                        .foregroundStyle(Color.accentColor)
-                        .symbolSize(9)
+                        .foregroundStyle(Color.clear)
                 }
             }
             ForEach(forecast) { point in
                 if let wait = point.reading.wait {
                     LineMark(x: .value("Time", point.date), y: .value("Forecast", wait.chartMinutes),
                              series: .value("Series", "Forecast \(point.segment)"))
-                        .foregroundStyle(Color.indigo)
-                        .lineStyle(StrokeStyle(lineWidth: 2.3, dash: [5, 3]))
+                        .foregroundStyle(Color.clear)
                 }
             }
             if (start...end).contains(selection) {
@@ -134,7 +149,8 @@ struct ForecastRideDetail: View {
                     .foregroundStyle(Color.secondary.opacity(0.7))
             }
         }
-        .chartXScale(domain: start...end)
+        .chartXScale(domain: start...end, range: .plotDimension(padding: 0))
+        .chartYScale(domain: 0...upperWait, range: .plotDimension(padding: 0))
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 4)) { axis in
                 AxisTick()
@@ -144,10 +160,29 @@ struct ForecastRideDetail: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { axis in
                 AxisGridLine()
-                AxisValueLabel()
+                AxisValueLabel {
+                    if let minutes = axis.as(Double.self) {
+                        Text(minutes, format: .number)
+                            .monospacedDigit()
+                            .frame(minWidth: 24, alignment: .trailing)
+                    }
+                }
             }
+        }
+        .chartBackground { proxy in
+            GeometryReader { geometry in
+                if let plotFrame = proxy.plotFrame {
+                    let frame = geometry[plotFrame]
+                    WaitChartDrawing(target: plot)
+                        .id(domain)
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .chartXSelection(value: Binding(
             get: { selection },
@@ -158,6 +193,7 @@ struct ForecastRideDetail: View {
         .frame(height: chartHeight)
         .accessibilityValue(park.clock(selectedTime ?? now))
         .accessibilityIdentifier("ride-wait-chart")
+        .transaction { $0.animation = nil }
     }
 
     private func legend(recorded: Bool, forecast: Bool) -> some View {
@@ -186,6 +222,206 @@ struct ForecastRideDetail: View {
         }
     }
 
+}
+
+private struct WaitChartPlot: Equatable {
+    typealias Sample = (tick: Int, low: Int, high: Int)
+
+    let recorded: Trace
+    let forecast: Trace
+    let range: Trace
+
+    init(domain: ClosedRange<Int>, upperWait: Double, recorded: [Sample], forecast: [Sample], range: [Sample]) {
+        self.init(
+            recorded: Trace(recorded, domain: domain, upperWait: upperWait),
+            forecast: Trace(forecast, domain: domain, upperWait: upperWait),
+            range: Trace(range, domain: domain, upperWait: upperWait)
+        )
+    }
+
+    private init(recorded: Trace, forecast: Trace, range: Trace) {
+        self.recorded = recorded
+        self.forecast = forecast
+        self.range = range
+    }
+
+    func interpolated(to target: Self, progress: Double) -> Self {
+        Self(recorded: recorded.interpolated(to: target.recorded, progress: progress),
+             forecast: forecast.interpolated(to: target.forecast, progress: progress),
+             range: range.interpolated(to: target.range, progress: progress))
+    }
+
+    struct Trace: Equatable {
+        private struct Vertex: Equatable {
+            let x: Double
+            let low: Double
+            let high: Double
+            let opacity: Double
+
+            func withOpacity(_ opacity: Double) -> Self {
+                Self(x: x, low: low, high: high, opacity: opacity)
+            }
+
+            func interpolated(to target: Self, progress: Double) -> Self {
+                Self(x: x, low: low + (target.low - low) * progress,
+                     high: high + (target.high - high) * progress,
+                     opacity: opacity + (target.opacity - opacity) * progress)
+            }
+
+            func position(in size: CGSize, lower: Bool = false) -> CGPoint {
+                CGPoint(x: x * size.width, y: (1 - (lower ? low : high)) * size.height)
+            }
+        }
+
+        private struct Run {
+            var lastTick: Int
+            var vertices: [Vertex]
+            let opacity: Double
+        }
+
+        // All samples are five-minute buckets. An edge exists only between
+        // consecutive buckets with data, independently of the dot at either end.
+        private static let interval = 300
+        private let vertices: [Int: Vertex]
+        private let edges: [Int: Double]
+
+        init(_ samples: [Sample], domain: ClosedRange<Int>, upperWait: Double) {
+            let width = Double(domain.upperBound - domain.lowerBound)
+            let vertices = Dictionary(samples.map { sample in
+                (sample.tick, Vertex(x: Double(sample.tick - domain.lowerBound) / width,
+                                     low: Double(sample.low) / upperWait, high: Double(sample.high) / upperWait, opacity: 1))
+            }, uniquingKeysWith: { first, _ in first })
+            self.vertices = vertices
+            edges = Dictionary(uniqueKeysWithValues: vertices.keys.compactMap { tick in
+                vertices[tick + Self.interval].map { _ in (tick, 1) }
+            })
+        }
+
+        private init(vertices: [Int: Vertex], edges: [Int: Double]) {
+            self.vertices = vertices
+            self.edges = edges
+        }
+
+        func interpolated(to target: Self, progress: Double) -> Self {
+            guard progress > 0 else { return self }
+            guard progress < 1 else { return target }
+
+            var vertices = self.vertices.mapValues { $0.withOpacity($0.opacity * (1 - progress)) }
+            for (tick, end) in target.vertices {
+                let start = self.vertices[tick] ?? end.withOpacity(0)
+                vertices[tick] = start.interpolated(to: end, progress: progress)
+            }
+            var edges = self.edges.mapValues { $0 * (1 - progress) }
+            for (tick, opacity) in target.edges {
+                let start = self.edges[tick] ?? 0
+                edges[tick] = start + (opacity - start) * progress
+            }
+            return Self(vertices: vertices, edges: edges)
+        }
+
+        private func runs() -> [Run] {
+            var runs: [Run] = []
+            for tick in edges.keys.sorted() {
+                let next = tick + Self.interval
+                guard let opacity = edges[tick], opacity > 0,
+                      let start = vertices[tick], let end = vertices[next] else { continue }
+                if let last = runs.indices.last, runs[last].lastTick == tick, runs[last].opacity == opacity {
+                    runs[last].vertices.append(end)
+                    runs[last].lastTick = next
+                } else {
+                    runs.append(Run(lastTick: next, vertices: [start, end], opacity: opacity))
+                }
+            }
+            return runs
+        }
+
+        func drawBand(in context: GraphicsContext, size: CGSize) {
+            for run in runs() {
+                let upper = run.vertices.map { $0.position(in: size) }
+                let lower = run.vertices.reversed().map { $0.position(in: size, lower: true) }
+                var path = Path()
+                path.addLines(upper + lower)
+                path.closeSubpath()
+                context.fill(path, with: .color(.indigo.opacity(0.16 * run.opacity)))
+            }
+        }
+
+        func drawLine(in context: GraphicsContext, size: CGSize, color: Color, dash: [CGFloat] = []) {
+            var previousEnd: CGPoint?
+            var dashPhase: CGFloat = 0
+            for run in runs() {
+                let points = run.vertices.map { $0.position(in: size) }
+                if points.first != previousEnd { dashPhase = 0 }
+                var path = Path()
+                path.addLines(points)
+                context.stroke(path, with: .color(color.opacity(run.opacity)),
+                               style: StrokeStyle(lineWidth: 2.3, lineJoin: .round, dash: dash, dashPhase: dashPhase))
+                if !dash.isEmpty {
+                    for (a, b) in zip(points, points.dropFirst()) {
+                        dashPhase += hypot(b.x - a.x, b.y - a.y)
+                    }
+                }
+                previousEnd = points.last
+            }
+        }
+
+        func drawDots(in context: GraphicsContext, size: CGSize, color: Color) {
+            let radius = sqrt(9 / CGFloat.pi)
+            for vertex in vertices.values where vertex.opacity > 0 {
+                let position = vertex.position(in: size)
+                let dot = CGRect(x: position.x - radius, y: position.y - radius, width: 2 * radius, height: 2 * radius)
+                context.fill(Path(ellipseIn: dot), with: .color(color.opacity(vertex.opacity)))
+            }
+        }
+    }
+}
+
+private struct WaitChartDrawing: View {
+    private struct Transition {
+        static let duration = 0.34
+        let start: Date
+        let source: WaitChartPlot
+        let target: WaitChartPlot
+
+        func frame(at date: Date) -> WaitChartPlot {
+            let progress = min(1, max(0, date.timeIntervalSince(start) / Self.duration))
+            let eased = progress * progress * (3 - 2 * progress)
+            return source.interpolated(to: target, progress: eased)
+        }
+    }
+
+    let target: WaitChartPlot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settled: WaitChartPlot
+    @State private var transition: Transition?
+
+    init(target: WaitChartPlot) {
+        self.target = target
+        _settled = State(initialValue: target)
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: transition == nil || reduceMotion)) { timeline in
+            let frame = reduceMotion ? target : transition?.frame(at: timeline.date) ?? settled
+            Canvas { context, size in
+                frame.range.drawBand(in: context, size: size)
+                frame.recorded.drawLine(in: context, size: size, color: .accentColor)
+                frame.recorded.drawDots(in: context, size: size, color: .accentColor)
+                frame.forecast.drawLine(in: context, size: size, color: .indigo, dash: [5, 3])
+            }
+        }
+        .onChange(of: target) { _, next in
+            let now = Date()
+            let source = transition?.frame(at: now) ?? settled
+            transition = reduceMotion ? nil : Transition(start: now, source: source, target: next)
+            settled = next
+        }
+        .task(id: transition?.start) {
+            guard let start = transition?.start else { return }
+            try? await Task.sleep(for: .seconds(Transition.duration))
+            if !Task.isCancelled, transition?.start == start { transition = nil }
+        }
+    }
 }
 
 enum WaitPalette {
