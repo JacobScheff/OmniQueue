@@ -299,9 +299,14 @@ struct ForecastRouteEditor: View {
                 rideSearch
             }
             if !attractions.isEmpty {
-                Text("Star must-dos to require them in the route. Skip removes a ride unless it’s starred.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Label {
+                    Text("Must-do")
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "star.fill")
+                        .foregroundStyle(.orange)
+                }
+                .font(.footnote)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 14) {
                         rideListTitle(rides.count).fixedSize()
