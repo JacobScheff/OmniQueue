@@ -12,6 +12,14 @@ struct ForecastRouteEditor: View {
         case edited = "Edited"
     }
 
+    private enum RidePrioritySort: String, CaseIterable {
+        case name = "Name"
+        case priority = "My Priority"
+        case wait = "Shortest Wait"
+
+        static let storageKey = "omniqueue.ridePriorities.sort"
+    }
+
     let park: ForecastPark
     let request: ForecastRouteRequest?
     let forecastStatus: String

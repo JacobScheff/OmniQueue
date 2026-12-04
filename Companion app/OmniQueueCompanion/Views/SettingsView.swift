@@ -38,7 +38,6 @@ struct SettingsView: View {
                     externalLink("Website", url: AppLinks.marketing)
                     externalLink("Privacy policy", url: AppLinks.privacy)
                     externalLink("Support", url: AppLinks.support)
-                    externalLink("ONNX Runtime license", url: AppLinks.onnxRuntimeLicense)
                 } header: {
                     Text("About OmniQueue")
                 } footer: {

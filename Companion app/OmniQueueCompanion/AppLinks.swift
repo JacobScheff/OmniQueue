@@ -7,7 +7,6 @@ enum AppLinks {
     static let support = URL(string: "https://www.jacobscheff.com/OmniQueue#support")!
     static let themeParksWiki = URL(string: "https://themeparks.wiki")!
     static let openStreetMapCopyright = URL(string: "https://www.openstreetmap.org/copyright")!
-    static let onnxRuntimeLicense = URL(string: "https://github.com/microsoft/onnxruntime/blob/main/LICENSE")!
 
     static var marketingVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"

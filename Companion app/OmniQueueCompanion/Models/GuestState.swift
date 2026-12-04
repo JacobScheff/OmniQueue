@@ -26,36 +26,6 @@ struct GuestState: Equatable, Codable, Sendable {
         )
     }
 
-    func level(for ride: Int) -> PriorityLevel {
-        if let stored = preferenceFine[safe: ride], let stored {
-            return PriorityLevel.from(weight: PriorityLevel.modelWeight(fromScore: stored))
-        }
-        return preferenceLevels[safe: ride] ?? .medium
-    }
-
-    func score(for ride: Int) -> Double {
-        if let stored = preferenceFine[safe: ride], let stored {
-            return stored
-        }
-        return Double(level(for: ride).score)
-    }
-
-    mutating func setLevel(_ level: PriorityLevel, ride: Int) {
-        ensurePrefCapacity(ride)
-        guard preferenceLevels[ride] != level || preferenceFine[ride] != Double(level.score)
-                || preferenceWeights[ride] != level.modelWeight else { return }
-        preferenceLevels[ride] = level
-        preferenceFine[ride] = Double(level.score)
-        preferenceWeights[ride] = level.modelWeight
-    }
-
-    mutating func setScore(_ score: Double, ride: Int) {
-        ensurePrefCapacity(ride)
-        let clamped = min(max(score.rounded(), 0), 100)
-        preferenceFine[ride] = clamped
-        preferenceWeights[ride] = PriorityLevel.modelWeight(fromScore: clamped)
-    }
-
     /// Assigns category defaults to any ride that still has no 0–100 number.
     @discardableResult
     mutating func fillMissingScores() -> Bool {
@@ -75,19 +45,9 @@ struct GuestState: Equatable, Codable, Sendable {
         return changed
     }
 
-    mutating func toggleMustDo(ride: Int) {
-        guard mustDos.indices.contains(ride) else { return }
-        mustDos[ride] = mustDos[ride] == 0 ? 1 : 0
-    }
-
     func isMustDo(_ ride: Int) -> Bool { (mustDos[safe: ride] ?? 0) > 0 }
 
     func timesRidden(_ ride: Int) -> Int { history[safe: ride] ?? 0 }
-
-    mutating func bumpDone(ride: Int, delta: Int) {
-        guard history.indices.contains(ride) else { return }
-        history[ride] = max(0, min(20, history[ride] + delta))
-    }
 
     private mutating func ensurePrefCapacity(_ ride: Int) {
         let need = ride + 1
@@ -159,11 +119,6 @@ struct GuestState: Equatable, Codable, Sendable {
         while out.count < count { out.append(fill) }
         return out
     }
-}
-
-struct ForcedPick: Equatable, Sendable {
-    var slot: Int
-    var actionId: Int
 }
 
 private extension Array {

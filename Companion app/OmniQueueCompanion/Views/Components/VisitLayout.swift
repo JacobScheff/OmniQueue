@@ -1,20 +1,5 @@
 import SwiftUI
 
-struct VisitPage<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) { content }
-                .padding(18)
-                .frame(maxWidth: 660)
-                .frame(maxWidth: .infinity)
-        }
-        .background(Color(.systemGroupedBackground))
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 struct VisitSection<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
@@ -53,11 +38,5 @@ struct VisitSettingLabel: View {
         .padding(.vertical, 10)
         .frame(minHeight: 48)
         .contentShape(Rectangle())
-    }
-}
-
-extension GuestState {
-    var visitHoursLabel: String {
-        "\(WaitFormatting.hourLabel(arrivalHour)) – \(WaitFormatting.hourLabel(leaveHour))"
     }
 }

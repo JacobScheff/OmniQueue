@@ -22,8 +22,6 @@ The app computes routes on-device from the downloaded forecast, attraction coord
 
 Open `OmniQueueCompanion.xcodeproj` in a current Xcode release with the iOS 17+ deployment target and select a Development Team for signing. Set the target’s user-defined `OMNIQUEUE_FORECAST_URL` build setting to the service’s HTTPS base URL.
 
-Xcode uses the local Swift package in `Vendor/ONNXRuntime`, copied from Microsoft’s ONNX Runtime 1.24.2 commit `b7fb7f7dea8a2469e6335d95a61b8f36d0dc83b2`. Its manifest points to the [mirrored release archives](https://github.com/TypeWhisper/onnxruntime-swift-package-manager/releases/tag/1.24.2) and Swift Package Manager verifies them against Microsoft’s original SHA-256 checksums.
-
 The equivalent simulator build from this directory is:
 
 ```bash
@@ -34,7 +32,7 @@ xcodebuild -project OmniQueueCompanion.xcodeproj -scheme OmniQueueCompanion \
 
 Deploy the service, publish a model, and seed history before testing the park map. [Forecast service setup](../Wait%20Time%20Predictions/README.md#ios-forecast-service)
 
-After Disneyland ride or simulation graph changes, regenerate the bundled Planner catalog from the repo root.
+After Disneyland attraction or point-of-interest updates, regenerate the bundled Disneyland catalog from the repo root.
 
 ```bash
 python3 "Companion app/export_park_data.py"
@@ -46,14 +44,12 @@ Refresh the iOS walkway snapshots separately with Python 3.9 or newer. The expor
 python3 "Companion app/export_walkways.py"
 ```
 
-Copy an updated `v2.onnx` from `Park/companion/model/` into `OmniQueueCompanion/Resources/` if the checkpoint changes.
-
 Run the Swift route regression tests from the repo root on macOS:
 
 ```bash
 xcrun swiftc -O \
-  "Companion app"/OmniQueueCompanion/Engine/{ForecastRouteSearch,ForecastClient,ForecastMapData,WaitTimeService,FuzzyMatch}.swift \
-  "Companion app"/OmniQueueCompanion/Models/{PlannerMapRoute,ParkWalkRoutes,ParkCatalog,GuestState,WaitBoard}.swift \
+  "Companion app"/OmniQueueCompanion/Engine/{ForecastRouteSearch,ForecastClient,ForecastMapData,ThemeParkFeed,FuzzyMatch}.swift \
+  "Companion app"/OmniQueueCompanion/Models/{PlannerMapRoute,ParkWalkRoutes,ParkCatalog,GuestState}.swift \
   "Companion app/Tests/ForecastRouteSearchTests.swift" -o /tmp/omniqueue-route-tests
 /tmp/omniqueue-route-tests
 ```
@@ -70,7 +66,7 @@ These public site URLs are also linked from Settings and the disclaimer.
 
 Bundle ID: `app.omniqueue` · Display name: OmniQueue · Category: Travel · Version `2.0` / build `2` · iPhone, iOS 17+.
 
-Set a build number higher than the last uploaded build before archiving. The app target links ONNX Runtime statically and skips Swift Package Manager’s automatic embedding of static binary frameworks. In the archive, confirm `onnxruntime.framework` is absent from the app’s `Frameworks` directory and the app dSYM UUID matches the app executable. The app dSYM includes the linked ONNX Runtime symbols.
+Set a build number higher than the last uploaded build before archiving. In the archive, confirm the app dSYM UUID matches the app executable.
 
 ### Before Archive → Upload
 
