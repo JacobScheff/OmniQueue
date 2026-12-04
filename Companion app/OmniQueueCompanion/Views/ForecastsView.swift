@@ -323,7 +323,7 @@ struct ForecastsView: View {
                             Color.clear.frame(height: previewMapHeight)
                                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { previewMapFrame = $0 }
                             if !showingRoute { planningControls(focus) }
-                            if let forecastRide, !mapExpanded {
+                            if let forecastRide {
                                 timelineCard(forecastRide.park, compact: false, inspecting: true)
                             } else if showingRoute {
                                 routePanel(focus)
@@ -519,26 +519,50 @@ struct ForecastsView: View {
                     let frame = mapExpanded ? screen : card
                     let visible = frame.intersection(mapExpanded ? screen : page)
                     let bounds = visible.isNull ? CGRect(origin: frame.origin, size: .zero) : visible
-                    let window = RoundedRectangle(cornerRadius: mapExpanded ? 0 : 21)
+                    let cornerRadius: CGFloat = mapExpanded ? 0 : 21
+                    let window = RoundedRectangle(cornerRadius: cornerRadius)
                         .size(bounds.size)
                         .offset(x: bounds.minX, y: bounds.minY)
                     let insets = mapExpanded ? safeArea : EdgeInsets()
-                    let motion: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.42)
+                    let rightToLeft = layoutDirection == .rightToLeft
+                    let leftInset = rightToLeft ? insets.trailing : insets.leading
+                    let rightInset = rightToLeft ? insets.leading : insets.trailing
+                    let toolbarFrame = CGRect(x: frame.minX + leftInset, y: frame.minY + insets.top,
+                                              width: max(0, frame.width - leftInset - rightInset),
+                                              height: max(0, frame.height - insets.top - insets.bottom))
+                    let landscape = screen.width > screen.height
+                    let inspection = forecastRide
+                    let duration = reduceMotion ? 0 : 0.42
 
                     ZStack {
-                        // Translate the fixed-size map and reveal it through the animated window.
-                        // MapKit and the route overlays keep their layout throughout the transition.
-                        mapSurface(park, size: frame.size, insets: insets)
-                            .transaction(value: mapExpanded) { $0.animation = nil }
-                            .offset(x: frame.midX - screen.midX, y: frame.midY - screen.midY)
-                        mapControls(park, expanded: mapExpanded, insets: insets, size: frame.size)
-                            .frame(width: frame.width, height: frame.height)
-                            .position(x: frame.midX, y: frame.midY)
+                        ForecastMapSurface(
+                            content: mapSurface(park, size: frame.size, insets: insets),
+                            leadingControls: mapLeadingControls(park),
+                            trailingControls: mapResizeButton,
+                            dock: expandedMapDock(park, inspection: inspection, landscape: landscape,
+                                                  bottomInset: safeArea.bottom)
+                                .padding(.trailing, inspection == nil ? safeArea.trailing : 0)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                                .ignoresSafeArea(.container)
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection?.id),
+                            placement: .init(clipFrame: bounds, cornerRadius: cornerRadius,
+                                             mapCenter: CGPoint(x: frame.midX, y: frame.midY),
+                                             toolbarFrame: toolbarFrame, rightToLeft: rightToLeft),
+                            dockHeight: expandedDockHeight, expanded: mapExpanded, duration: duration
+                        )
+
+                        if !mapExpanded, let inspection {
+                            rideForecastPopup(inspection, expanded: false)
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 24)
+                                .frame(width: card.width, height: card.height, alignment: .bottom)
+                                .position(x: card.midX, y: card.midY)
+                                .clipShape(window)
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection.id)
+                        }
                     }
                     .frame(width: screen.width, height: screen.height)
                     .contentShape(window)
-                    .clipShape(window)
-                    .animation(motion, value: mapExpanded)
                 }
             }
             .ignoresSafeArea()
@@ -576,31 +600,7 @@ struct ForecastsView: View {
         .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
     }
 
-    private func mapControls(_ park: ForecastPark, expanded: Bool, insets: EdgeInsets, size: CGSize) -> some View {
-        let inspection = forecastRide
-        let landscape = expanded && size.width > size.height
-        let bottomInset = insets.bottom
-        return Color.clear
-            .overlay(alignment: .top) {
-                mapToolbar(park, expanded: expanded)
-                    .padding(EdgeInsets(top: insets.top, leading: insets.leading, bottom: 0, trailing: insets.trailing))
-            }
-            .overlay(alignment: .bottom) {
-                Group {
-                    if expanded {
-                        expandedMapDock(park, inspection: inspection, landscape: landscape, bottomInset: bottomInset)
-                            .padding(.trailing, inspection == nil ? insets.trailing : 0)
-                    } else if let inspection {
-                        rideForecastPopup(inspection, expanded: false)
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 24)
-                    }
-                }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspection?.id)
-            }
-    }
-
-    private func mapToolbar(_ park: ForecastPark, expanded: Bool) -> some View {
+    private func mapLeadingControls(_ park: ForecastPark) -> some View {
         HStack(spacing: 8) {
             Button {
                 setMapPlanningMenu(false)
@@ -609,19 +609,21 @@ struct ForecastsView: View {
                 control(aerial ? "Street map" : "Aerial map", icon: aerial ? "map" : "globe.americas")
             }
             locationMenu(park)
-            if expanded {
+            if mapExpanded {
                 parkPicker { control("Jump to a park", icon: "mappin.and.ellipse") }
-            }
-            Spacer(minLength: 4)
-            Button {
-                toggleMapSize()
-            } label: {
-                control(expanded ? "Close full-screen map" : "Expand map",
-                        icon: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
             }
         }
         .buttonStyle(.plain)
-        .padding(10)
+        .fixedSize()
+    }
+
+    private var mapResizeButton: some View {
+        Button(action: toggleMapSize) {
+            control(mapExpanded ? "Close full-screen map" : "Expand map",
+                    icon: mapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 
     private func rideForecastPopup(_ inspection: RideSelection, expanded: Bool) -> some View {
@@ -1954,6 +1956,154 @@ private struct MapAnnotationTapStyle: PrimitiveButtonStyle {
             .simultaneousGesture(TapGesture().onEnded { configuration.trigger() })
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { configuration.trigger() }
+    }
+}
+
+private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, Dock: View>: UIViewControllerRepresentable {
+    struct Placement: Equatable {
+        let clipFrame: CGRect
+        let cornerRadius: CGFloat
+        let mapCenter: CGPoint
+        let toolbarFrame: CGRect
+        let rightToLeft: Bool
+    }
+
+    let content: Content
+    let leadingControls: Leading
+    let trailingControls: Trailing
+    let dock: Dock
+    let placement: Placement
+    let dockHeight: CGFloat
+    let expanded: Bool
+    let duration: TimeInterval
+
+    func makeUIViewController(context: Context) -> SurfaceController {
+        SurfaceController(surface: self)
+    }
+
+    func updateUIViewController(_ controller: SurfaceController, context: Context) {
+        withTransaction(context.transaction) {
+            controller.host.rootView = content
+            controller.leadingHost.rootView = leadingControls
+            controller.trailingHost.rootView = trailingControls
+            controller.dockHost.rootView = dock
+        }
+        controller.place(placement, dockHeight: dockHeight, expanded: expanded, duration: duration)
+    }
+
+    final class SurfaceController: UIViewController {
+        let host: UIHostingController<Content>
+        let leadingHost: UIHostingController<Leading>
+        let trailingHost: UIHostingController<Trailing>
+        let dockHost: UIHostingController<Dock>
+        private let clipView = UIView()
+        private let dockClip = DockClipView()
+        private var placement: Placement
+        private var expanded: Bool
+
+        init(surface: ForecastMapSurface) {
+            host = UIHostingController(rootView: surface.content)
+            leadingHost = UIHostingController(rootView: surface.leadingControls)
+            trailingHost = UIHostingController(rootView: surface.trailingControls)
+            dockHost = UIHostingController(rootView: surface.dock)
+            placement = surface.placement
+            expanded = surface.expanded
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            clipView.clipsToBounds = true
+            clipView.layer.cornerCurve = .continuous
+            view.addSubview(clipView)
+            attach(host, to: clipView)
+            dockClip.clipsToBounds = true
+            clipView.addSubview(dockClip)
+            attach(dockHost, to: dockClip)
+            attach(leadingHost, to: clipView)
+            attach(trailingHost, to: clipView)
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            guard host.view.bounds.size != view.bounds.size else { return }
+            UIView.performWithoutAnimation {
+                host.view.bounds.size = view.bounds.size
+                dockHost.view.bounds.size = view.bounds.size
+                sizeToolbar()
+                applyPlacement()
+            }
+        }
+
+        func place(_ placement: Placement, dockHeight: CGFloat, expanded: Bool, duration: TimeInterval) {
+            dockClip.interactiveHeight = dockHeight
+            dockClip.isUserInteractionEnabled = expanded
+            dockClip.accessibilityElementsHidden = !expanded
+            let resizing = expanded != self.expanded
+            let toolbarChanged = resizing || placement.rightToLeft != self.placement.rightToLeft
+            self.expanded = expanded
+            guard resizing || placement != self.placement else { return }
+            self.placement = placement
+            if toolbarChanged {
+                UIView.performWithoutAnimation { sizeToolbar() }
+            }
+            if resizing, duration > 0 {
+                UIView.animate(withDuration: duration, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
+                    self.applyPlacement()
+                }
+            } else {
+                UIView.performWithoutAnimation { applyPlacement() }
+            }
+        }
+
+        private func attach<V: View>(_ controller: UIHostingController<V>, to container: UIView) {
+            controller.safeAreaRegions = []
+            addChild(controller)
+            controller.view.backgroundColor = .clear
+            container.addSubview(controller.view)
+            controller.didMove(toParent: self)
+        }
+
+        private func sizeToolbar() {
+            let leadingX: CGFloat = placement.rightToLeft ? 1 : 0
+            leadingHost.view.layer.anchorPoint = CGPoint(x: leadingX, y: 0)
+            trailingHost.view.layer.anchorPoint = CGPoint(x: 1 - leadingX, y: 0)
+            leadingHost.view.bounds.size = leadingHost.sizeThatFits(in: view.bounds.size)
+            trailingHost.view.bounds.size = trailingHost.sizeThatFits(in: view.bounds.size)
+        }
+
+        private func applyPlacement() {
+            let clip = placement.clipFrame
+            clipView.frame = clip
+            clipView.layer.cornerRadius = placement.cornerRadius
+            host.view.center = CGPoint(x: placement.mapCenter.x - clip.minX, y: placement.mapCenter.y - clip.minY)
+
+            let toolbar = placement.toolbarFrame
+            let left = toolbar.minX - clip.minX + 10
+            let right = toolbar.maxX - clip.minX - 10
+            let top = toolbar.minY - clip.minY + 10
+            leadingHost.view.layer.position = CGPoint(x: placement.rightToLeft ? right : left, y: top)
+            trailingHost.view.layer.position = CGPoint(x: placement.rightToLeft ? left : right, y: top)
+
+            // The dock stays at its full-screen position as the rounded window reveals it.
+            let screen = view.bounds
+            let dockTop = expanded ? screen.minY : screen.maxY
+            dockClip.frame = CGRect(x: -clip.minX, y: dockTop - clip.minY,
+                                    width: screen.width, height: screen.maxY - dockTop)
+            dockHost.view.center = CGPoint(x: screen.midX, y: screen.midY - dockTop)
+        }
+
+        private final class DockClipView: UIView {
+            var interactiveHeight: CGFloat = 0
+
+            override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+                point.y >= bounds.maxY - interactiveHeight && super.point(inside: point, with: event)
+            }
+        }
     }
 }
 
