@@ -44,7 +44,7 @@ EXCLUDED_NAME_PARTS = tuple(map(normalized_name, (
     "Walt Disney Imagineering Blue Sky", "Disney Junior Dance",
     "Country Bear", "Hall of Presidents", "Carousel of Progress",
     "Swiss Family Treehouse", "Tom Sawyer Island", "Frontierland Shootin",
-    "Liberty Square Riverboat", "Walt Disney World Railroad",
+    "Liberty Square Riverboat",
     "Gorilla Falls", "Maharajah Jungle Trek", "Discovery Island Trails",
     "Oasis Exhibits", "Rafiki", "Affection Section", "Wilderness Explorers",
     "Conservation Station", "Wildlife Express Train", "Boneyard",

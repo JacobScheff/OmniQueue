@@ -123,6 +123,8 @@ Train the model and print training and validation NLL loss, token accuracy, and 
 
 Each checkpoint is written to a `.pt.tmp` file before replacing its destination. If Windows temporarily locks either file, replacement retries for up to 10 seconds. If it still fails, training stops with recovery instructions and preserves the completed `.tmp` checkpoint alongside the previous checkpoint. Once the lock clears, move the `.tmp` file over its destination before starting another training run to keep that completed epoch. Training starts from scratch each run; it does not resume from the saved checkpoint.
 
+Walt Disney World Railroad stations with archived standby waits are eligible for forecast training. For a Magic Kingdom cache built before the railroad was included, use **Re-fetch history** to restore those observations before training a new model.
+
 `ml/attractions.py` excludes the Treehouse, Explorer Canoes, Monorail, Donald's Duck Pond, Frontierland Shootin' Exposition, Goofy's yard, Great Moments with Mr. Lincoln, Main Street Cinema and Vehicles, Minnie's House, Opera House and both A Magical Life listings, Pixar Short Film Spotlight, Sailing Ship Columbia, Sleeping Beauty Castle Walkthrough, Disney Gallery, and Tiki Room. These attractions never enter new models as inputs or targets and are hidden from the interactive map, including recorded waits. Raw collected data stays intact. Existing checkpoints containing these attractions require retraining with `python ml/train.py` before forecasting or testing; removing output rows alone would leave them influencing other rides.
 
 ```powershell

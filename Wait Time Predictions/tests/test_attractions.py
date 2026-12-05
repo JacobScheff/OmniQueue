@@ -30,6 +30,7 @@ class AttractionTests(unittest.TestCase):
                      "Goofy’s How-to-Play Yard", "Donald's Duck Pond"):
             self.assertTrue(is_excluded({"id": "alternate", "name": name}), name)
         for name in ("Mickey & Minnie's Runaway Railway", "Disneyland Railroad",
+                     "Walt Disney World Railroad", "Walt Disney World Railroad - Main Street, U.S.A.",
                      "Storybook Land Canal Boats", "Mark Twain Riverboat"):
             self.assertFalse(is_excluded({"id": "kept", "name": name}), name)
 
