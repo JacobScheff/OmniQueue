@@ -3,6 +3,8 @@ import MapKit
 import SwiftUI
 import UIKit
 
+private let mapToolbarSpacing: CGFloat = 8
+
 struct ForecastsView: View {
     let planner: AppSession?
     @Binding var appearance: AppAppearance
@@ -565,7 +567,6 @@ struct ForecastsView: View {
                         .size(bounds.size)
                         .offset(x: bounds.minX, y: bounds.minY)
                     let rightToLeft = layoutDirection == .rightToLeft
-                    let toolbarFrame = frame.offsetBy(dx: 0, dy: mapExpanded ? safeArea.top : 0)
                     let inspection = forecastRide
                     let duration = reduceMotion ? 0 : 0.42
 
@@ -574,11 +575,12 @@ struct ForecastsView: View {
                             content: mapSurface(park, crop: mapCrop(of: frame, in: screen), safeArea: safeArea),
                             leadingControls: mapLeadingControls(park),
                             trailingControls: mapResizeButton,
+                            parkPicker: mapParkPicker,
                             dock: expandedMapDock(park, inspection: inspection, bottomInset: safeArea.bottom)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                                 .ignoresSafeArea(.container),
                             placement: .init(clipFrame: bounds, cornerRadius: cornerRadius,
-                                             toolbarFrame: toolbarFrame, rightToLeft: rightToLeft),
+                                             toolbarFrame: frame, topInset: safeArea.top, rightToLeft: rightToLeft),
                             dockHeight: expandedDockHeight, expanded: mapExpanded, duration: duration
                         )
 
@@ -637,7 +639,7 @@ struct ForecastsView: View {
     }
 
     private func mapLeadingControls(_ park: ForecastPark) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: mapToolbarSpacing) {
             Button {
                 setMapPlanningMenu(false)
                 aerial.toggle()
@@ -645,12 +647,15 @@ struct ForecastsView: View {
                 control(aerial ? "Street map" : "Aerial map", icon: aerial ? "map" : "globe.americas")
             }
             locationMenu(park)
-            if mapExpanded {
-                parkPicker { control("Jump to a park", icon: "mappin.and.ellipse") }
-            }
         }
         .buttonStyle(.plain)
         .fixedSize()
+    }
+
+    private var mapParkPicker: some View {
+        parkPicker { control("Jump to a park", icon: "mappin.and.ellipse") }
+            .buttonStyle(.plain)
+            .fixedSize()
     }
 
     private var mapResizeButton: some View {
@@ -1970,17 +1975,19 @@ private struct MapAnnotationTapStyle: PrimitiveButtonStyle {
     }
 }
 
-private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, Dock: View>: UIViewControllerRepresentable {
+private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, Picker: View, Dock: View>: UIViewControllerRepresentable {
     struct Placement: Equatable {
         let clipFrame: CGRect
         let cornerRadius: CGFloat
         let toolbarFrame: CGRect
+        let topInset: CGFloat
         let rightToLeft: Bool
     }
 
     let content: Content
     let leadingControls: Leading
     let trailingControls: Trailing
+    let parkPicker: Picker
     let dock: Dock
     let placement: Placement
     let dockHeight: CGFloat
@@ -1996,6 +2003,7 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             controller.host.rootView = content
             controller.leadingHost.rootView = leadingControls
             controller.trailingHost.rootView = trailingControls
+            controller.pickerHost.rootView = parkPicker
             controller.dockHost.rootView = dock
         }
         controller.place(placement, dockHeight: dockHeight, expanded: expanded, duration: duration)
@@ -2005,8 +2013,10 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
         let host: UIHostingController<Content>
         let leadingHost: UIHostingController<Leading>
         let trailingHost: UIHostingController<Trailing>
+        let pickerHost: UIHostingController<Picker>
         let dockHost: UIHostingController<Dock>
         private let clipView = MapClipView()
+        private let pickerClip = PickerClipView()
         private let dockClip = DockClipView()
         private var placement: Placement
         private var expanded: Bool
@@ -2015,6 +2025,7 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             host = UIHostingController(rootView: surface.content)
             leadingHost = UIHostingController(rootView: surface.leadingControls)
             trailingHost = UIHostingController(rootView: surface.trailingControls)
+            pickerHost = UIHostingController(rootView: surface.parkPicker)
             dockHost = UIHostingController(rootView: surface.dock)
             placement = surface.placement
             expanded = surface.expanded
@@ -2034,6 +2045,9 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             dockClip.clipsToBounds = true
             clipView.addSubview(dockClip)
             attach(dockHost, to: dockClip)
+            pickerClip.clipsToBounds = true
+            clipView.addSubview(pickerClip)
+            attach(pickerHost, to: pickerClip)
             attach(leadingHost, to: clipView)
             attach(trailingHost, to: clipView)
         }
@@ -2050,13 +2064,16 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
         }
 
         func place(_ placement: Placement, dockHeight: CGFloat, expanded: Bool, duration: TimeInterval) {
+            let dockHeightChanged = dockClip.interactiveHeight != dockHeight
             dockClip.interactiveHeight = dockHeight
             dockClip.isUserInteractionEnabled = expanded
             dockClip.accessibilityElementsHidden = !expanded
+            pickerClip.isUserInteractionEnabled = expanded
+            pickerClip.accessibilityElementsHidden = !expanded
             let resizing = expanded != self.expanded
             let toolbarChanged = resizing || placement.rightToLeft != self.placement.rightToLeft
             self.expanded = expanded
-            guard resizing || placement != self.placement else { return }
+            guard resizing || placement != self.placement || (!expanded && dockHeightChanged) else { return }
             self.placement = placement
             if toolbarChanged {
                 UIView.performWithoutAnimation { sizeToolbar() }
@@ -2083,8 +2100,10 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             let leadingX: CGFloat = placement.rightToLeft ? 1 : 0
             leadingHost.view.layer.anchorPoint = CGPoint(x: leadingX, y: 0)
             trailingHost.view.layer.anchorPoint = CGPoint(x: 1 - leadingX, y: 0)
+            pickerHost.view.layer.anchorPoint = CGPoint(x: leadingX, y: 0)
             leadingHost.view.bounds.size = leadingHost.sizeThatFits(in: view.bounds.size)
             trailingHost.view.bounds.size = trailingHost.sizeThatFits(in: view.bounds.size)
+            pickerHost.view.bounds.size = pickerHost.sizeThatFits(in: view.bounds.size)
         }
 
         private func applyPlacement() {
@@ -2095,17 +2114,28 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             host.view.center = CGPoint(x: view.bounds.midX - clip.minX, y: view.bounds.midY - clip.minY)
 
             let toolbar = placement.toolbarFrame
-            let left = toolbar.minX - clip.minX + 10
-            let right = toolbar.maxX - clip.minX - 10
-            let top = toolbar.minY - clip.minY + 10
+            let toolbarInset: CGFloat = 10
+            let toolbarTop = placement.topInset + toolbarInset
+            let left = toolbar.minX - clip.minX + toolbarInset
+            let right = toolbar.maxX - clip.minX - toolbarInset
+            let top = toolbar.minY - clip.minY + (expanded ? toolbarTop : toolbarInset)
             leadingHost.view.layer.position = CGPoint(x: placement.rightToLeft ? right : left, y: top)
             trailingHost.view.layer.position = CGPoint(x: placement.rightToLeft ? left : right, y: top)
 
-            // The dock stays at its full-screen position as the rounded window reveals it.
+            // The picker and dock stay at their full-screen positions as the map window reveals them.
             let screen = view.bounds
-            let dockTop = expanded ? screen.minY : screen.maxY
+            let pickerInset = toolbarInset + leadingHost.view.bounds.width + mapToolbarSpacing
+            let pickerX = placement.rightToLeft ? screen.width - pickerInset : pickerInset
+            pickerClip.frame = CGRect(x: -clip.minX, y: -clip.minY,
+                                      width: screen.width, height: expanded ? screen.height : 0)
+            pickerHost.view.layer.position = CGPoint(x: pickerX, y: toolbarTop)
+
+            // Start the dock's reveal above its contents so the top clip edge never sweeps over the route panel.
+            let dockRevealStart = max(screen.minY, min(clip.maxY, screen.maxY - dockClip.interactiveHeight - 12))
+            let dockTop = expanded ? screen.minY : dockRevealStart
+            let dockBottom = expanded ? screen.maxY : dockRevealStart
             dockClip.frame = CGRect(x: -clip.minX, y: dockTop - clip.minY,
-                                    width: screen.width, height: screen.maxY - dockTop)
+                                    width: screen.width, height: dockBottom - dockTop)
             dockHost.view.center = CGPoint(x: screen.midX, y: screen.midY - dockTop)
         }
 
@@ -2129,6 +2159,13 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             private func findMap(in view: UIView) -> MKMapView? {
                 if let map = view as? MKMapView { return map }
                 return view.subviews.lazy.compactMap { self.findMap(in: $0) }.first
+            }
+        }
+
+        private final class PickerClipView: UIView {
+            override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+                let hit = super.hitTest(point, with: event)
+                return hit === self ? nil : hit
             }
         }
 
