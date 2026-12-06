@@ -83,10 +83,10 @@ enum PriorityLevel: Int, CaseIterable, Identifiable, Codable {
 
     var title: String {
         switch self {
-        case .skip: return "Skip"
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
+        case .skip: return String(localized: "Skip")
+        case .low: return String(localized: "Low")
+        case .medium: return String(localized: "Medium")
+        case .high: return String(localized: "High")
         }
     }
 

@@ -829,7 +829,7 @@ struct ForecastsView: View {
 
     private func planningButton(_ park: ForecastPark, section: ForecastRouteEditor.SectionTab, overMap: Bool) -> some View {
         let isVisit = section == .visit
-        let title = isVisit && showingRoute ? "Edit Route" : section.rawValue
+        let title: LocalizedStringKey = isVisit && showingRoute ? "Edit Route" : section.title
         let icon = isVisit ? "point.topleft.down.to.point.bottomright.curvepath" : "star"
         let tint = isVisit ? Color(red: 0.89, green: 0.43, blue: 0.18) : Color(red: 0.27, green: 0.55, blue: 0.87)
         return Button {
@@ -907,7 +907,7 @@ struct ForecastsView: View {
             let members = ids.compactMap { parks[$0] }
             let bounds = parkBounds(members)
             let center = MKMapPoint(x: bounds.midX, y: bounds.midY).coordinate
-            result.append(MapBadge(id: ids.joined(separator: "|"), title: "\(members.count) Parks",
+            result.append(MapBadge(id: ids.joined(separator: "|"), title: String(localized: "\(members.count) parks"),
                                    coordinate: center, content: .cluster(members)))
         }
         return result
@@ -1026,7 +1026,7 @@ struct ForecastsView: View {
                                 .frame(minHeight: 44)
                         }
                         .buttonStyle(MapAnnotationTapStyle())
-                        .accessibilityLabel("\(ride.name), \(reading.label), \(source.rawValue)")
+                        .accessibilityLabel("\(ride.name), \(reading.label), \(source.label)")
                     }
                 case .stop(let stop):
                     Annotation(badge.title, coordinate: badge.coordinate, anchor: anchor) {
@@ -1180,7 +1180,7 @@ struct ForecastsView: View {
             }
         } label: {
             HStack(spacing: 3) {
-                Text(String(stop.slot + 1))
+                Text(stop.slot + 1, format: .number)
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 4)
@@ -1208,7 +1208,8 @@ struct ForecastsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(MapAnnotationTapStyle())
-        .accessibilityLabel("Stop \(stop.slot + 1), \(stop.label)\(reading.map { ", " + $0.label } ?? "")")
+        .accessibilityLabel(reading.map { String(localized: "Stop \(stop.slot + 1), \(stop.label), \($0.label)") }
+                            ?? String(localized: "Stop \(stop.slot + 1), \(stop.label)"))
         .accessibilityHint(stop.rideID != nil && (isSelected || forecastRide != nil)
                            ? "Opens this ride’s forecast" : "Highlights and centers this stop on the map")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -1261,7 +1262,7 @@ struct ForecastsView: View {
             if let route, let exit = route.stops.last {
                 let rideCount = route.stops.count - 1
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(rideCount == 1 ? "1 ride" : "\(rideCount) rides")
+                    Text("\(rideCount) rides")
                         .font(.subheadline.weight(.semibold))
                     Text("Exit at \(park.clock(exit.time))")
                         .font(.caption)
@@ -1323,7 +1324,7 @@ struct ForecastsView: View {
         }
     }
 
-    private func routePanelButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    private func routePanelButton(_ title: LocalizedStringKey, systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: systemImage)
                 .labelStyle(.iconOnly)
@@ -1403,11 +1404,11 @@ struct ForecastsView: View {
                                                            catalog: session?.catalog, guest: session?.state,
                                                            includeUnforecasted: true)
         let location = session.flatMap { $0.catalog.location(for: $0.state.location) }
-        let defaultOrigin = location.flatMap { saved in
+        let savedOriginName = location.flatMap { saved in
             saved.key != "entrance" && session?.catalog.coordinate(for: saved.nodeId) != nil ? saved.name : nil
-        } ?? "Park entrance"
-        let status = store.requests[park.id] != nil ? "Loading this park’s forecasts…"
-            : dataStatus(park) ?? "No forecast time is available for routing today."
+        }
+        let status = store.requests[park.id] != nil ? String(localized: "Loading this park’s forecasts…")
+            : dataStatus(park) ?? String(localized: "No forecast time is available for routing today.")
         let focusedRide = selection.ride.flatMap { selected in
             attractions.first { $0.matches(selected.id) }?.id ?? attractions.first {
                 FuzzyMatch.fold($0.name) == FuzzyMatch.fold(selected.name)
@@ -1427,7 +1428,7 @@ struct ForecastsView: View {
         })
         return ForecastRouteEditor(park: park, request: request, forecastStatus: status, attractions: attractions,
                                    waits: data?.snapshot(at: nil, now: nowTick)?.readings ?? [:],
-                                   defaultOrigin: defaultOrigin, suggestedStart: selection.suggestedStart,
+                                   savedOriginName: savedOriginName, suggestedStart: selection.suggestedStart,
                                    routeActive: selection.activeStart != nil, settings: settings,
                                    section: selection.section, focusedRide: focusedRide) { start in
             showRoute(for: park, start: start)
@@ -1471,12 +1472,12 @@ struct ForecastsView: View {
             .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.65)) }
     }
 
-    private func control(_ title: String, icon: String) -> some View {
+    private func control(_ title: LocalizedStringKey, icon: String) -> some View {
         control(title) { Image(systemName: icon).contentTransition(.identity) }
     }
 
     @ViewBuilder
-    private func control(_ title: String, @ViewBuilder symbol: () -> some View) -> some View {
+    private func control(_ title: LocalizedStringKey, @ViewBuilder symbol: () -> some View) -> some View {
         let label = Label { Text(title) } icon: { symbol() }
             .labelStyle(.iconOnly)
             .font(.system(size: 17, weight: .semibold))
@@ -1559,7 +1560,7 @@ struct ForecastsView: View {
             }
             if ticks.count > 1 {
                 TimelineScrubber(index: index, lastIndex: ticks.count - 1, liveIndex: liveIndex, compact: compact,
-                                 spokenValue: "\(park.clock(highlightedTime)), \(timelineLabel)", onChange: select)
+                                 spokenValue: String(localized: "\(park.clock(highlightedTime)), \(timelineLabel)"), onChange: select)
                     .frame(height: 44)
                     .background { timelineTrack }
                 if let opening = operatingHours.first?.lowerBound, let closing = operatingHours.last?.upperBound {
@@ -1610,9 +1611,9 @@ struct ForecastsView: View {
     }
 
     private var timelineLabel: String {
-        if let source = waitSnapshot(timelineData)?.source { return source.rawValue }
-        if selectedTime == nil { return "Live waits" }
-        return isForecast || preferForecast ? "No forecast" : "No observation"
+        if let source = waitSnapshot(timelineData)?.source { return source.label }
+        if selectedTime == nil { return String(localized: "Live waits") }
+        return isForecast || preferForecast ? String(localized: "No forecast") : String(localized: "No observation")
     }
 
     private func waitSnapshot(_ data: ForecastMapData?) -> WaitSnapshot? {
@@ -1621,13 +1622,13 @@ struct ForecastsView: View {
 
     private func dataStatus(_ park: ForecastPark) -> String? {
         let data = store.data[park.id]
-        if store.requests[park.id] != nil && data?.forecast == nil && !refreshing { return "Loading waits and forecast…" }
-        if data?.dayFailed == true { return "Today’s recorded waits and forecast couldn’t load." }
-        if data?.forecastFailed == true { return "The forecast couldn’t load. Pull down to refresh." }
-        if data?.liveFailed == true, selectedTime == nil { return "The live feed couldn’t refresh." }
-        if data?.day?.state == "closed" { return "The park has no scheduled hours today." }
-        if data?.day?.modelAvailable == false { return "A forecast is unavailable for this park." }
-        if data?.day?.state == "waiting" { return "The forecast will appear after the first recorded waits." }
+        if store.requests[park.id] != nil && data?.forecast == nil && !refreshing { return String(localized: "Loading waits and forecast…") }
+        if data?.dayFailed == true { return String(localized: "Today’s recorded waits and forecast couldn’t load.") }
+        if data?.forecastFailed == true { return String(localized: "The forecast couldn’t load. Pull down to refresh.") }
+        if data?.liveFailed == true, selectedTime == nil { return String(localized: "The live feed couldn’t refresh.") }
+        if data?.day?.state == "closed" { return String(localized: "The park has no scheduled hours today.") }
+        if data?.day?.modelAvailable == false { return String(localized: "A forecast is unavailable for this park.") }
+        if data?.day?.state == "waiting" { return String(localized: "The forecast will appear after the first recorded waits.") }
         return nil
     }
 
@@ -1870,11 +1871,13 @@ struct ForecastsView: View {
     private func operatingHoursText(_ park: ForecastPark) -> String {
         let data = store.data[park.id]
         guard let day = data?.day else {
-            return data?.dayFailed == true ? "Hours unavailable" : "Loading today’s hours…"
+            return data?.dayFailed == true ? String(localized: "Hours unavailable") : String(localized: "Loading today’s hours…")
         }
         let hours = day.operatingHours
-        guard !hours.isEmpty else { return "Closed today" }
-        return hours.map { "\(park.clock($0.lowerBound))–\(park.clock($0.upperBound))" }.joined(separator: " · ")
+        guard !hours.isEmpty else { return String(localized: "Closed today") }
+        return hours.map {
+            String(localized: "\(park.clock($0.lowerBound))–\(park.clock($0.upperBound))")
+        }.joined(separator: " · ")
     }
 }
 
@@ -2428,7 +2431,7 @@ private struct TimelineScrubber: UIViewRepresentable {
 
     func makeUIView(context: Context) -> FiveMinuteSlider {
         let slider = FiveMinuteSlider()
-        slider.accessibilityLabel = "Operating day timeline"
+        slider.accessibilityLabel = String(localized: "Operating day timeline")
         slider.accessibilityIdentifier = compact ? "expanded-timeline" : "operating-timeline"
         slider.minimumTrackTintColor = .clear
         slider.maximumTrackTintColor = .clear

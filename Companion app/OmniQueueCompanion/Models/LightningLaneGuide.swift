@@ -1,11 +1,17 @@
 import Foundation
 
 struct LightningLaneGuide {
-    enum Pass: String, CaseIterable, Identifiable {
-        case multi = "Multi Pass"
-        case single = "Single Pass"
+    enum Pass: CaseIterable, Identifiable {
+        case multi, single
 
         var id: Self { self }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .multi: "Multi Pass"
+            case .single: "Single Pass"
+            }
+        }
     }
 
     struct Window {
@@ -31,27 +37,33 @@ struct LightningLaneGuide {
             guard let interval, let first = minutes.first, let last = minutes.last else {
                 return timeLabels.joined(separator: " · ")
             }
-            let cadence = interval == 60 ? "Hourly" : "Every \(interval) minutes"
-            return "\(cadence), \(Self.clock(first))–\(Self.clock(last))"
+            let start = Self.clock(first)
+            let end = Self.clock(last)
+            if interval == 60 {
+                return String(localized: "Hourly, \(start)–\(end)")
+            }
+            return String(localized: "Every \(interval) minutes, \(start)–\(end)")
         }
 
         var crowdLabel: String? {
-            crowdLevels.map { "Crowd levels \($0.lowerBound)–\($0.upperBound) on TouringPlans’ 1–10 scale" }
+            crowdLevels.map {
+                String(localized: "Crowd levels \($0.lowerBound)–\($0.upperBound) on TouringPlans’ 1–10 scale")
+            }
         }
 
         private static func minuteOfDay(_ time: ClockTime) -> Int { time.hour * 60 + time.minute }
 
         private static func clock(_ minute: Int) -> String {
-            WaitFormatting.hourLabel(Double(minute) / 60)
+            WaitFormatting.clockMinute(minute)
         }
     }
 
     struct Source: Identifiable {
-        let title: String
+        let title: LocalizedStringResource
         let url: URL
         var id: URL { url }
 
-        init(_ title: String, _ url: String) {
+        init(_ title: LocalizedStringResource, _ url: String) {
             self.title = title
             self.url = URL(string: url)!
         }
@@ -61,12 +73,12 @@ struct LightningLaneGuide {
         let name: String
         let pass: Pass
         let windows: [Window]
-        let note: String?
+        let note: LocalizedStringResource?
         let sources: [Source]
 
         var id: String { name }
 
-        init(_ name: String, _ windows: [Window], pass: Pass = .multi, note: String? = nil, sources: [Source] = []) {
+        init(_ name: String, _ windows: [Window], pass: Pass = .multi, note: LocalizedStringResource? = nil, sources: [Source] = []) {
             self.name = name
             self.windows = windows
             self.pass = pass
@@ -78,7 +90,11 @@ struct LightningLaneGuide {
     let attractions: [Attraction]
     let sources: [Source]
 
-    static let checkedOn = "December 2, 2026"
+    static var checkedOn: String {
+        let date = DateComponents(calendar: Calendar(identifier: .gregorian), timeZone: .gmt,
+                                  year: 2026, month: 12, day: 2).date!
+        return date.formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: .gmt))
+    }
     static let methodology = Source("TouringPlans drop tracking", "https://touringplans.com/blog/same-day-lightning-lane-drop-times/")
 
     static func forPark(_ parkID: String) -> Self? { guides[parkID] }

@@ -12,7 +12,7 @@ struct SettingsView: View {
                 Section("Appearance") {
                     Picker("Theme", selection: $appearance) {
                         ForEach(AppAppearance.allCases, id: \.self) { choice in
-                            Text(choice.rawValue.capitalized).tag(choice)
+                            Text(choice.title).tag(choice)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -51,7 +51,7 @@ struct SettingsView: View {
         }
     }
 
-    private func externalLink(_ title: String, url: URL) -> some View {
+    private func externalLink(_ title: LocalizedStringKey, url: URL) -> some View {
         Link(destination: url) {
             HStack {
                 Text(title)

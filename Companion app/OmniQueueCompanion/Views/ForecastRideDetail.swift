@@ -85,7 +85,7 @@ struct ForecastRideDetail: View {
             Spacer(minLength: 0)
             if let value = data?.rideReading(ride.id, at: selectedTime, now: now, preferForecast: preferForecast) {
                 WaitBadge(reading: value.reading, source: value.source, compact: false)
-                    .accessibilityLabel("\(value.reading.label), \(value.source.rawValue)")
+                    .accessibilityLabel("\(value.reading.label), \(value.source.label)")
                     .accessibilityIdentifier("forecast-wait-value")
             } else {
                 Text("No wait reported")
@@ -140,29 +140,29 @@ struct ForecastRideDetail: View {
             // transition independently of Charts' automatic path animation.
             ForEach(range) { point in
                 if let low = point.reading.p10, let high = point.reading.p90 {
-                    AreaMark(x: .value("Time", point.date), yStart: .value("10th percentile", low.chartMinutes),
-                             yEnd: .value("90th percentile", high.chartMinutes), series: .value("Segment", point.segment))
+                    AreaMark(x: .value(String(localized: "Time"), point.date), yStart: .value(String(localized: "10th percentile"), low.chartMinutes),
+                             yEnd: .value(String(localized: "90th percentile"), high.chartMinutes), series: .value(String(localized: "Segment"), point.segment))
                         .foregroundStyle(Color.clear)
                 }
             }
             ForEach(recorded) { point in
                 if let wait = point.reading.wait {
-                    LineMark(x: .value("Time", point.date), y: .value("Recorded wait", wait.chartMinutes),
-                             series: .value("Series", "Recorded \(point.segment)"))
+                    LineMark(x: .value(String(localized: "Time"), point.date), y: .value(String(localized: "Recorded wait"), wait.chartMinutes),
+                             series: .value(String(localized: "Series"), "recorded-\(point.segment)"))
                         .foregroundStyle(Color.clear)
-                    PointMark(x: .value("Time", point.date), y: .value("Recorded wait", wait.chartMinutes))
+                    PointMark(x: .value(String(localized: "Time"), point.date), y: .value(String(localized: "Recorded wait"), wait.chartMinutes))
                         .foregroundStyle(Color.clear)
                 }
             }
             ForEach(forecast) { point in
                 if let wait = point.reading.wait {
-                    LineMark(x: .value("Time", point.date), y: .value("Forecast", wait.chartMinutes),
-                             series: .value("Series", "Forecast \(point.segment)"))
+                    LineMark(x: .value(String(localized: "Time"), point.date), y: .value(String(localized: "Forecast"), wait.chartMinutes),
+                             series: .value(String(localized: "Series"), "forecast-\(point.segment)"))
                         .foregroundStyle(Color.clear)
                 }
             }
             if (start...end).contains(selection) {
-                RuleMark(x: .value("Selected time", selection))
+                RuleMark(x: .value(String(localized: "Selected time"), selection))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .foregroundStyle(Color.secondary.opacity(0.7))
             }
@@ -648,7 +648,9 @@ struct WaitBadge: View {
 
     var body: some View {
         let color = reading.wait.map { WaitPalette.color($0.chartMinutes) } ?? .secondary
-        let text = compact ? reading.wait.map { $0.numericMinutes.map(String.init) ?? "300+" } ?? reading.label : reading.label
+        let text = compact ? reading.wait.map {
+            $0.numericMinutes?.formatted() ?? String(localized: "300+")
+        } ?? reading.label : reading.label
         Group {
             if compact && reading.wait == nil {
                 Label(reading.label, systemImage: statusIcon)

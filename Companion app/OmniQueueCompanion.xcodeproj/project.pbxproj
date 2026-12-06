@@ -35,6 +35,8 @@
 		8B0400000000000000000068 /* LightningLaneGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000067 /* LightningLaneGuide.swift */; };
 		8B040000000000000000006A /* LightningLaneGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0400000000000000000069 /* LightningLaneGuideView.swift */; };
 		8B040000000000000000006C /* MapLabelLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000006B /* MapLabelLayout.swift */; };
+		8B040000000000000000006E /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000006D /* Localizable.xcstrings */; };
+		8B0400000000000000000070 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 8B040000000000000000006F /* InfoPlist.xcstrings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -68,6 +70,8 @@
 		8B0400000000000000000067 /* LightningLaneGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightningLaneGuide.swift; sourceTree = "<group>"; };
 		8B0400000000000000000069 /* LightningLaneGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightningLaneGuideView.swift; sourceTree = "<group>"; };
 		8B040000000000000000006B /* MapLabelLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapLabelLayout.swift; sourceTree = "<group>"; };
+		8B040000000000000000006D /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		8B040000000000000000006F /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -175,6 +179,8 @@
 		8B0400000000000000000010 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
+				8B040000000000000000006F /* InfoPlist.xcstrings */,
+				8B040000000000000000006D /* Localizable.xcstrings */,
 				8B0400000000000000000045 /* ParkData.json */,
 				8B040000000000000000005D /* Walkways */,
 			);
@@ -223,6 +229,13 @@
 			knownRegions = (
 				en,
 				Base,
+				de,
+				es,
+				fr,
+				ja,
+				"pt-BR",
+				"zh-Hans",
+				"zh-Hant",
 			);
 			mainGroup = 8B0400000000000000000007;
 			productRefGroup = 8B0400000000000000000008 /* Products */;
@@ -243,6 +256,8 @@
 				8B0400000000000000000046 /* ParkData.json in Resources */,
 				8B040000000000000000005E /* Walkways in Resources */,
 				8B040000000000000000004C /* PrivacyInfo.xcprivacy in Resources */,
+				8B040000000000000000006E /* Localizable.xcstrings in Resources */,
+				8B0400000000000000000070 /* InfoPlist.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

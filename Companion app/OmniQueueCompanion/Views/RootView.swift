@@ -23,6 +23,14 @@ struct RootView: View {
 enum AppAppearance: String, CaseIterable {
     case system, light, dark
 
+    var title: LocalizedStringKey {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
     var colorScheme: ColorScheme? {
         switch self {
         case .system: return nil

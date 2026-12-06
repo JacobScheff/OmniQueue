@@ -1,0 +1,136 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "CFBundleDisplayName" : {
+      "comment" : "Bundle display name",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "OmniQueue"
+          }
+        }
+      }
+    },
+    "CFBundleName" : {
+      "comment" : "Bundle name",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "OmniQueueCompanion"
+          }
+        }
+      }
+    },
+    "NSHumanReadableCopyright" : {
+      "comment" : "Copyright (human-readable)",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © Jacob Scheff. OmniQueue ist ein unabhängiges Produkt und steht in keiner Verbindung mit The Walt Disney Company."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © Jacob Scheff. OmniQueue is an independent product and is not affiliated with The Walt Disney Company."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © Jacob Scheff. OmniQueue es un producto independiente sin afiliación con The Walt Disney Company."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © Jacob Scheff. OmniQueue est un produit indépendant sans lien avec The Walt Disney Company."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © Jacob Scheff. OmniQueueは独立した製品であり、The Walt Disney Companyとは提携していません。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © Jacob Scheff. O OmniQueue é um produto independente e não tem vínculo com a The Walt Disney Company."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版权所有 © Jacob Scheff。OmniQueue 是独立产品，与华特迪士尼公司无关联。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版權所有 © Jacob Scheff。OmniQueue 是獨立產品，與華特迪士尼公司並無關聯。"
+          }
+        }
+      }
+    },
+    "NSLocationWhenInUseUsageDescription" : {
+      "comment" : "System location permission prompt for the park map.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OmniQueue kann deinen Standort und deine Blickrichtung auf der Parkkarte anzeigen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OmniQueue can show your location and the direction you’re facing on the park map."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OmniQueue puede mostrar tu ubicación y la dirección hacia la que miras en el mapa del parque."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OmniQueue peut afficher votre position et votre orientation sur le plan du parc."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OmniQueueは、パークマップに現在地と向いている方向を表示できます。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O OmniQueue pode mostrar sua localização e a direção para a qual você está olhando no mapa do parque."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OmniQueue 可以在乐园地图上显示你的位置和朝向。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OmniQueue 可在樂園地圖上顯示你的位置及面向的方向。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

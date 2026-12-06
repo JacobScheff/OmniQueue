@@ -1,11 +1,17 @@
 import Foundation
 import Observation
 
-enum WaitSource: String {
-    case live = "Live"
-    case recorded = "Recorded"
-    case interpolated = "Interpolated"
-    case forecast = "Forecast"
+enum WaitSource {
+    case live, recorded, interpolated, forecast
+
+    var label: String {
+        switch self {
+        case .live: String(localized: "Live")
+        case .recorded: String(localized: "Recorded")
+        case .interpolated: String(localized: "Interpolated")
+        case .forecast: String(localized: "Forecast")
+        }
+    }
 
     var isForecast: Bool { self == .forecast }
 }
@@ -121,7 +127,9 @@ final class ForecastMapStore {
             let options = try await client.parks()
             guard !Task.isCancelled else { return }
             parks = options
-            if parks.isEmpty { parksError = "No parks were returned. Try again shortly." }
+            if parks.isEmpty { parksError = String(localized: "No parks were returned. Try again shortly.") }
+        } catch is DecodingError {
+            if !Task.isCancelled { parksError = String(localized: "Park data couldn’t load. Try again shortly.") }
         } catch {
             if !Task.isCancelled { parksError = error.localizedDescription }
         }

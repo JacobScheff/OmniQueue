@@ -67,14 +67,14 @@ struct ForecastReading: Decodable, Equatable, Identifiable, Sendable {
 
     var label: String {
         switch wait {
-        case .some(.minutes(let minutes)): return "\(minutes) min"
-        case .some(.overflow): return "300+ min"
+        case .some(.minutes(let minutes)): return String(localized: "\(minutes) min")
+        case .some(.overflow): return String(localized: "300+ min")
         case .none:
             switch status {
-            case "DOWN": return "Down"
-            case "CLOSED": return "Closed"
-            case "REFURBISHMENT": return "Refurbishment"
-            default: return "No wait reported"
+            case "DOWN": return String(localized: "Down")
+            case "CLOSED": return String(localized: "Closed")
+            case "REFURBISHMENT": return String(localized: "Refurbishment")
+            default: return String(localized: "No wait reported")
             }
         }
     }
@@ -141,22 +141,20 @@ struct WaitForecast: Decodable, Equatable, Sendable {
 actor ForecastClient {
     enum ClientError: LocalizedError {
         case unconfigured
-        case requestFailed(String, Int)
+        case requestFailed(Int)
+        case emptyLiveFeed
 
         var errorDescription: String? {
             switch self {
-            case .unconfigured: return "Forecasts are unavailable in this build."
-            case .requestFailed(let message, _): return message
+            case .unconfigured: return String(localized: "Forecasts are unavailable in this build.")
+            case .requestFailed: return String(localized: "Forecasts are temporarily unavailable.")
+            case .emptyLiveFeed: return String(localized: "The live feed has no attraction data for this park.")
             }
         }
     }
 
     private struct Parks: Decodable {
         let parks: [ForecastPark]
-    }
-
-    private struct ServerError: Decodable {
-        let error: String
     }
 
     private let baseURL: URL?
@@ -194,7 +192,7 @@ actor ForecastClient {
         async let locations = try? feed.coordinates(park: park.entityID)
         let attractions = try await feed.live(park: park.entityID)
         guard !attractions.isEmpty else {
-            throw ClientError.requestFailed("The live feed has no attraction data for this park.", 0)
+            throw ClientError.emptyLiveFeed
         }
         let fetchedAt = Date()
         let coordinates = await locations ?? [:]
@@ -219,7 +217,7 @@ actor ForecastClient {
         for delay in [1, 2, 3] {
             do {
                 return try await get(path, query: query)
-            } catch ClientError.requestFailed(_, 503) {
+            } catch ClientError.requestFailed(503) {
                 try await Task.sleep(for: .seconds(delay))
             }
         }
@@ -248,11 +246,10 @@ actor ForecastClient {
         request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw ClientError.requestFailed("Forecasts are temporarily unavailable.", 0)
+            throw ClientError.requestFailed(0)
         }
         guard (200..<300).contains(http.statusCode) || (http.statusCode == 304 && etag != nil) else {
-            let message = (try? decoder.decode(ServerError.self, from: data))?.error
-            throw ClientError.requestFailed(message ?? "Forecasts are temporarily unavailable.", http.statusCode)
+            throw ClientError.requestFailed(http.statusCode)
         }
         return (data, http)
     }

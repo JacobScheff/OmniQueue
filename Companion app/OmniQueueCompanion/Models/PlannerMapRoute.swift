@@ -342,7 +342,8 @@ struct PlannerMapRoute {
             let ride = plan.attractions[stop.ride]
             return Stop(slot: slot, label: ride.name, rideID: ride.id, place: stop.ride, time: stop.join)
         }
-        stops.append(Stop(slot: stops.count, label: plan.hasMappedEntrance ? "Exit park" : "Return to park map point",
+        let endpoint = plan.hasMappedEntrance ? String(localized: "Exit park") : String(localized: "Return to park map point")
+        stops.append(Stop(slot: stops.count, label: endpoint,
                           rideID: nil, place: plan.exit, time: option.exitTime))
         self.stops = stops
         pins = stops.compactMap { stop in

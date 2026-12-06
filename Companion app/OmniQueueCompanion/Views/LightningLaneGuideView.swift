@@ -53,7 +53,7 @@ struct LightningLaneGuideView: View {
                         ForEach(LightningLaneGuide.Pass.allCases) { pass in
                             let rides = attractions.filter { $0.pass == pass }
                             if !rides.isEmpty {
-                                dropSection(pass.rawValue) {
+                                dropSection(pass.title) {
                                     ForEach(rides) { ride in
                                         if ride.id != rides.first?.id { Divider().padding(.leading, 16) }
                                         LightningLaneDropRow(ride: ride) { anchor in
@@ -86,7 +86,7 @@ struct LightningLaneGuideView: View {
         .accessibilityIdentifier("lightning-lane-guide")
     }
 
-    private func dropSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func dropSection<Content: View>(_ title: LocalizedStringResource, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.subheadline.weight(.semibold))

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct VisitSection<Content: View>: View {
-    let title: String
+    let title: LocalizedStringKey
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -18,7 +18,7 @@ struct VisitSection<Content: View>: View {
 }
 
 struct VisitSettingLabel: View {
-    let title: String
+    let title: LocalizedStringKey
     let symbol: String
     var value: String?
 

@@ -1,15 +1,27 @@
 import SwiftUI
 
 struct ForecastRouteEditor: View {
-    enum SectionTab: String, CaseIterable {
-        case visit = "Plan Route"
-        case rides = "Ride Priorities"
+    enum SectionTab: CaseIterable {
+        case visit, rides
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .visit: "Plan Route"
+            case .rides: "Ride Priorities"
+            }
+        }
     }
 
-    private enum RideFilter: String, CaseIterable {
-        case all = "All rides"
-        case mustDos = "Must-dos"
-        case edited = "Edited"
+    private enum RideFilter: CaseIterable {
+        case all, mustDos, edited
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .all: "All rides"
+            case .mustDos: "Must-dos"
+            case .edited: "Edited"
+            }
+        }
     }
 
     private enum RidePrioritySort: String, CaseIterable {
@@ -18,6 +30,14 @@ struct ForecastRouteEditor: View {
         case wait = "Shortest Wait"
 
         static let storageKey = "omniqueue.ridePriorities.sort"
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .name: "Name"
+            case .priority: "My Priority"
+            case .wait: "Shortest Wait"
+            }
+        }
     }
 
     let park: ForecastPark
@@ -25,7 +45,7 @@ struct ForecastRouteEditor: View {
     let forecastStatus: String
     let attractions: [ForecastRouteRequest.Attraction]
     let waits: [String: ForecastReading]
-    let defaultOrigin: String
+    let savedOriginName: String?
     let suggestedStart: Int?
     let routeActive: Bool
     let buildRoute: (Int) -> Void
@@ -63,7 +83,7 @@ struct ForecastRouteEditor: View {
 
     init(park: ForecastPark, request: ForecastRouteRequest?, forecastStatus: String,
          attractions: [ForecastRouteRequest.Attraction], waits: [String: ForecastReading],
-         defaultOrigin: String, suggestedStart: Int?, routeActive: Bool,
+         savedOriginName: String?, suggestedStart: Int?, routeActive: Bool,
          settings: Binding<ForecastRouteSettings>, section: SectionTab, focusedRide: String?,
          buildRoute: @escaping (Int) -> Void) {
         self.park = park
@@ -71,7 +91,7 @@ struct ForecastRouteEditor: View {
         self.forecastStatus = forecastStatus
         self.attractions = attractions
         self.waits = waits
-        self.defaultOrigin = defaultOrigin
+        self.savedOriginName = savedOriginName
         self.suggestedStart = suggestedStart
         self.routeActive = routeActive
         self.buildRoute = buildRoute
@@ -133,7 +153,7 @@ struct ForecastRouteEditor: View {
             .background(Color(.systemGroupedBackground))
             .safeAreaInset(edge: .top, spacing: 0) {
                 Picker("Route setup", selection: $section) {
-                    ForEach(SectionTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(SectionTab.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 588)
@@ -160,7 +180,7 @@ struct ForecastRouteEditor: View {
                 .background(.bar)
                 .accessibilityIdentifier("apply-route-setup")
             }
-            .navigationTitle(section == .visit ? "Plan your visit" : section.rawValue)
+            .navigationTitle(section == .visit ? "Plan your visit" : section.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if offersBuild {
@@ -204,14 +224,14 @@ struct ForecastRouteEditor: View {
                 Label("Start at \(startLabel)", systemImage: "clock")
             }
         }
-        Label(mustDoCount == 1 ? "1 must-do" : "\(mustDoCount) must-dos", systemImage: "star.fill")
+        Label("\(mustDoCount) must-dos", systemImage: "star.fill")
     }
 
     private var visitOptions: some View {
         VStack(alignment: .leading, spacing: 16) {
             VisitSection(title: "Start location") {
                 NavigationLink {
-                    ForecastRouteOriginPicker(attractions: attractions, defaultOrigin: defaultOrigin, selection: $settings.startID)
+                    ForecastRouteOriginPicker(attractions: attractions, savedOriginName: savedOriginName, selection: $settings.startID)
                 } label: {
                     VisitSettingLabel(title: "Start at", symbol: "location", value: originName)
                 }
@@ -281,7 +301,7 @@ struct ForecastRouteEditor: View {
             Button {
                 section = .rides
             } label: {
-                VisitSettingLabel(title: "Edit ride priorities", symbol: "star", value: "Choose favorites and must-dos")
+                VisitSettingLabel(title: "Edit ride priorities", symbol: "star", value: String(localized: "Choose favorites and must-dos"))
                     .padding(.horizontal, 16)
                     .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
             }
@@ -289,7 +309,7 @@ struct ForecastRouteEditor: View {
         }
     }
 
-    private var departureHelp: String {
+    private var departureHelp: LocalizedStringKey {
         if !canBuildRoute { return "Choose a departure after your start time." }
         if settings.departure == .stayAsLongAsPossible {
             return "Join the last queue before closing. Your ride and walk to the exit can finish afterward."
@@ -374,16 +394,16 @@ struct ForecastRouteEditor: View {
     private var sortMenu: some View {
         Menu {
             Picker("Sort by", selection: $sort) {
-                ForEach(RidePrioritySort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(RidePrioritySort.allCases, id: \.self) { Text($0.title).tag($0) }
             }
         } label: {
-            Label(sort.rawValue, systemImage: "arrow.up.arrow.down")
+            Label(sort.title, systemImage: "arrow.up.arrow.down")
                 .font(.subheadline)
                 .fixedSize()
                 .frame(minHeight: 44)
         }
         .accessibilityLabel("Sort rides")
-        .accessibilityValue(sort.rawValue)
+        .accessibilityValue(sort.title)
         .accessibilityIdentifier("sort-ride-priorities")
     }
 
@@ -442,22 +462,23 @@ struct ForecastRouteEditor: View {
     private var filterMenu: some View {
         Menu {
             Picker("Show rides", selection: $filter) {
-                ForEach(RideFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(RideFilter.allCases, id: \.self) { Text($0.title).tag($0) }
             }
         } label: {
-            Label(filter.rawValue, systemImage: "line.3.horizontal.decrease")
+            Label(filter.title, systemImage: "line.3.horizontal.decrease")
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 10)
                 .frame(minHeight: 46)
                 .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
         }
         .accessibilityLabel("Filter rides")
-        .accessibilityValue(filter.rawValue)
+        .accessibilityValue(filter.title)
     }
 
     private var originName: String {
-        if settings.startID == ForecastRouteSettings.entranceID { return "Park entrance" }
-        return attractions.first { $0.matches(settings.startID) && $0.coordinate != nil }?.name ?? defaultOrigin
+        if settings.startID == ForecastRouteSettings.entranceID { return String(localized: "Park entrance") }
+        return attractions.first { $0.matches(settings.startID) && $0.coordinate != nil }?.name
+            ?? savedOriginName ?? String(localized: "Park entrance")
     }
 
     private func date(_ timestamp: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(timestamp)) }
@@ -500,9 +521,9 @@ private struct ForecastRidePriorityCard: View {
     private var level: PriorityLevel { PriorityLevel.from(weight: PriorityLevel.modelWeight(fromScore: priority)) }
     private var score: Int { Int((sliderValue ?? priority).rounded()) }
     private var status: String? {
-        if ride.completed { return "Already ridden" }
-        if ride.coordinate == nil { return "No map location" }
-        if hasForecast && !ride.forecasted { return "No route forecast today" }
+        if ride.completed { return String(localized: "Already ridden") }
+        if ride.coordinate == nil { return String(localized: "No map location") }
+        if hasForecast && !ride.forecasted { return String(localized: "No route forecast today") }
         return ride.catalogRide?.hubName
     }
 
@@ -540,7 +561,7 @@ private struct ForecastRidePriorityCard: View {
                 .accessibilityValue(mustDo ? "On" : "Off")
             }
             if advanced {
-                LabeledContent("Priority", value: "\(score) / 100")
+                LabeledContent("Priority") { Text("\(score) / 100") }
                     .font(.subheadline.monospacedDigit())
                 Slider(value: Binding(get: { sliderValue ?? priority }, set: { sliderValue = $0 }),
                        in: 0...100, step: 1, onEditingChanged: { if !$0 { commitSlider() } })
@@ -594,7 +615,7 @@ private struct ForecastRidePriorityCard: View {
                     }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(choice.title) priority, \(ride.name)")
+            .accessibilityLabel("\(ride.name): \(choice.title)")
             .accessibilityAddTraits(level == choice ? .isSelected : [])
         }
     }
@@ -608,7 +629,7 @@ private struct ForecastRidePriorityCard: View {
 
 private struct ForecastRouteOriginPicker: View {
     let attractions: [ForecastRouteRequest.Attraction]
-    let defaultOrigin: String
+    let savedOriginName: String?
     @Binding var selection: String?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -617,9 +638,10 @@ private struct ForecastRouteOriginPicker: View {
         List {
             if query.isEmpty {
                 Section {
-                    choice(defaultOrigin, id: nil, icon: "location")
-                    if defaultOrigin != "Park entrance" {
-                        choice("Park entrance", id: ForecastRouteSettings.entranceID, icon: "door.left.hand.open")
+                    let entrance = String(localized: "Park entrance")
+                    choice(savedOriginName ?? entrance, id: nil, icon: "location")
+                    if savedOriginName != nil {
+                        choice(entrance, id: ForecastRouteSettings.entranceID, icon: "door.left.hand.open")
                     }
                 }
             }
@@ -635,7 +657,7 @@ private struct ForecastRouteOriginPicker: View {
     }
 
     private func choice(_ name: String, id: String?, icon: String, selected isSelected: Bool? = nil) -> some View {
-        let selected = isSelected ?? (selection == id || (id == nil && defaultOrigin == "Park entrance"
+        let selected = isSelected ?? (selection == id || (id == nil && savedOriginName == nil
                                                            && selection == ForecastRouteSettings.entranceID))
         return Button {
             selection = id

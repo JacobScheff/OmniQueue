@@ -4,6 +4,8 @@ OmniQueue opens to **Park Map**, with a MapKit preview for the ten parks in the 
 
 **Map options** opens **Attractions** for the selected park, with searchable wait listings and attraction charts. **Settings** in the same menu contains appearance and support. When viewing Disneyland, it also offers a reset for saved route defaults.
 
+The iOS interface is available in English, Spanish, French, German, Brazilian Portuguese, Japanese, Simplified Chinese, and Traditional Chinese. OmniQueue follows the language selected for the app in iOS Settings, or the device’s preferred language if there’s no app-specific choice. Times use the device’s regional format and the park’s local time zone. Park and attraction names are supplied by the park data feeds and bundled catalog.
+
 The forecast service must include the current `legal_starts` logic: seasonal attractions absent from today’s collector catalog use the model’s existing UNKNOWN slots instead of blocking the entire park’s forecasts. Deploy the updated service as well as rebuilding the iOS app for the Universal forecast fix.
 
 ### Lightning Lane drops
@@ -31,6 +33,8 @@ xcodebuild -project OmniQueueCompanion.xcodeproj -scheme OmniQueueCompanion \
 ```
 
 Deploy the service, publish a model, and seed history before testing the park map. [Forecast service setup](../Wait%20Time%20Predictions/README.md#ios-forecast-service)
+
+Xcode’s string catalogs in `OmniQueueCompanion/Resources` contain the app copy and the system location permission prompt. Use the scheme’s **App Language** and **App Region** options to preview a translation. Check route counts and park-local times alongside the map, route editor, settings, and Lightning Lane guide.
 
 After Disneyland attraction or point-of-interest updates, regenerate the bundled Disneyland catalog from the repo root.
 

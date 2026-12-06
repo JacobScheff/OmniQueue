@@ -17,6 +17,6 @@ enum AppLinks {
     }
 
     static var versionLabel: String {
-        "Version \(marketingVersion) (\(buildNumber))"
+        String(localized: "Version \(marketingVersion) (\(buildNumber))")
     }
 }
