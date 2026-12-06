@@ -1,6 +1,8 @@
 import Charts
 import SwiftUI
 
+private let forecastCloseButtonSize: CGFloat = 44
+
 struct ForecastRideDetail: View {
     private struct Point: Identifiable {
         let tick: Int
@@ -18,6 +20,7 @@ struct ForecastRideDetail: View {
     let now: Int
     let selectTime: (Int) -> Void
     var chartHeight: CGFloat = 235
+    var popupWidth: CGFloat?
     var dismiss: (() -> Void)?
     var editPriority: (() -> Void)?
     var glassColorScheme: ColorScheme?
@@ -70,10 +73,15 @@ struct ForecastRideDetail: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text(ride.name)
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .fixedSize(horizontal: false, vertical: true)
+            if let popupWidth {
+                ForecastPopupTitle(name: ride.name, popupWidth: popupWidth)
+                    .id(ride.name)
+            } else {
+                Text(ride.name)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 0)
             if let value = data?.rideReading(ride.id, at: selectedTime, now: now, preferForecast: preferForecast) {
                 WaitBadge(reading: value.reading, source: value.source, compact: false)
@@ -93,7 +101,7 @@ struct ForecastRideDetail: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 30, height: 30)
                         .background(.thinMaterial, in: Circle())
-                        .frame(width: 44, height: 44)
+                        .frame(width: forecastCloseButtonSize, height: forecastCloseButtonSize)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -232,6 +240,184 @@ struct ForecastRideDetail: View {
         }
     }
 
+}
+
+private struct ForecastPopupTitle: View {
+    let name: String
+    let popupWidth: CGFloat
+    @Environment(\.self) private var environment
+
+    var body: some View {
+        Text(name)
+            .font(.headline)
+            .foregroundColor(Color(Color.primary.resolve(in: environment)))
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .opacity(0)
+            .frame(minHeight: forecastCloseButtonSize)
+            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                GeometryReader { geometry in
+                    if let title = layouts.first {
+                        ForecastTitleDrawing(layout: title.layout, origin: geometry[title.origin],
+                                             size: geometry.size, popupWidth: popupWidth)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(name)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct ForecastTitleDrawing: View {
+    private struct GlyphID: Hashable {
+        let characters: [Text.Layout.CharacterIndex]
+        let occurrence: Int
+    }
+
+    private struct Glyph {
+        let id: GlyphID
+        let slice: Text.Layout.RunSlice
+        let position: CGPoint
+    }
+
+    private struct Positions: Equatable {
+        let size: CGSize
+        let popupWidth: CGFloat
+        let glyphs: [GlyphID: CGPoint]
+    }
+
+    private struct Movement {
+        static let duration = 0.42
+        let start: Date
+        let source: [GlyphID: CGPoint]
+        let bounds: CGRect
+        let sourceScale: CGFloat
+
+        func progress(at date: Date) -> CGFloat {
+            min(1, max(0, date.timeIntervalSince(start) / Self.duration))
+        }
+
+        func scale(at progress: CGFloat) -> CGFloat {
+            sourceScale + (1 - sourceScale) * eased(progress)
+        }
+
+        func position(of id: GlyphID, toward destination: CGPoint, progress: CGFloat) -> CGPoint {
+            guard let point = source[id] else { return destination }
+            let dx = destination.x - point.x
+            let dy = destination.y - point.y
+            let crossesLine = abs(dx) > 24 && abs(dy) > 1
+            let early = eased(progress / 0.65)
+            let late = eased((progress - 0.35) / 0.65)
+            // Leave the current line before moving left, and move right before joining the line above.
+            let horizontal = crossesLine ? (dy < 0 ? early : late) : eased(progress)
+            let vertical = crossesLine ? (dy < 0 ? late : early) : eased(progress)
+            return CGPoint(x: point.x + dx * horizontal, y: point.y + dy * vertical)
+        }
+
+        private func eased(_ progress: CGFloat) -> CGFloat {
+            let value = min(1, max(0, progress))
+            return value * value * (3 - 2 * value)
+        }
+    }
+
+    let layout: Text.Layout
+    let origin: CGPoint
+    let size: CGSize
+    let popupWidth: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    @State private var settled: Positions?
+    @State private var movement: Movement?
+
+    var body: some View {
+        let glyphs = laidOutGlyphs()
+        let destination = Positions(size: size, popupWidth: popupWidth,
+                                    glyphs: Dictionary(uniqueKeysWithValues: glyphs.map { ($0.id, $0.position) }))
+        let current = reduceMotion ? destination : settled ?? destination
+        let animation = reduceMotion ? nil : movement
+        let projection = projection(from: current, to: destination)
+        let previousBounds = animation?.bounds ?? CGRect(origin: .zero, size: current.size)
+        let bounds = CGRect(origin: .zero, size: size)
+            .union(previousBounds.applying(projection)).insetBy(dx: -2, dy: -2)
+
+        TimelineView(.animation(paused: animation == nil)) { timeline in
+            let progress = animation?.progress(at: timeline.date) ?? 1
+            let scale = (animation?.scale(at: progress) ?? 1) * projection.a
+            Canvas { context, _ in
+                for glyph in glyphs {
+                    var drawing = context
+                    var position = glyph.position
+                    if let previous = current.glyphs[glyph.id] {
+                        let point = animation?.position(of: glyph.id, toward: previous, progress: progress) ?? previous
+                        position = point.applying(projection)
+                    }
+                    drawing.translateBy(x: position.x - bounds.minX, y: position.y - bounds.minY)
+                    drawing.scaleBy(x: scale, y: 1)
+                    drawing.translateBy(x: origin.x - glyph.position.x, y: origin.y - glyph.position.y)
+                    drawing.draw(glyph.slice, options: .disablesSubpixelQuantization)
+                }
+            }
+        }
+        .frame(width: bounds.width, height: bounds.height)
+        .position(x: bounds.midX, y: bounds.midY)
+        .onChange(of: destination, initial: true) { updateLayout(destination) }
+        .task(id: movement?.start) {
+            guard let start = movement?.start else { return }
+            try? await Task.sleep(for: .seconds(Movement.duration))
+            if !Task.isCancelled, movement?.start == start { movement = nil }
+        }
+    }
+
+    private func laidOutGlyphs() -> [Glyph] {
+        var occurrences: [[Text.Layout.CharacterIndex]: Int] = [:]
+        return layout.flatMap { line in
+            line.flatMap { run in
+                run.indices.map { index in
+                    let slice = Text.Layout.RunSlice(run: run, indices: index..<(index + 1))
+                    let characters = slice.characterIndices
+                    let occurrence = occurrences[characters, default: 0]
+                    occurrences[characters] = occurrence + 1
+                    let rect = slice.typographicBounds.rect
+                    return Glyph(id: GlyphID(characters: characters, occurrence: occurrence), slice: slice,
+                                 position: CGPoint(x: origin.x + rect.minX, y: origin.y + rect.minY))
+                }
+            }
+        }
+    }
+
+    private func updateLayout(_ destination: Positions) {
+        defer { settled = destination }
+        guard !reduceMotion, let settled else {
+            movement = nil
+            return
+        }
+        let now = Date()
+        let progress = movement?.progress(at: now) ?? 1
+        let projection = projection(from: settled, to: destination)
+        let sourceScale = (movement?.scale(at: progress) ?? 1) * projection.a
+        // Retarget from the current glyph positions if the user reverses the resize.
+        let source = Dictionary(uniqueKeysWithValues: settled.glyphs.map { id, position in
+            let point = movement?.position(of: id, toward: position, progress: progress) ?? position
+            return (id, point.applying(projection))
+        })
+        let moves = destination.glyphs.contains { id, point in
+            source[id].map { hypot(point.x - $0.x, point.y - $0.y) > 0.5 } ?? false
+        }
+        let bounds = movement?.bounds.union(CGRect(origin: .zero, size: settled.size))
+            ?? CGRect(origin: .zero, size: settled.size)
+        movement = moves || abs(sourceScale - 1) > 0.005
+            ? Movement(start: now, source: source, bounds: bounds.applying(projection), sourceScale: sourceScale)
+            : nil
+    }
+
+    private func projection(from previous: Positions, to current: Positions) -> CGAffineTransform {
+        // Express the old glyphs in the destination card's coordinates before its layer scales from the old width.
+        let scale = previous.popupWidth > 0 && current.popupWidth > 0 ? current.popupWidth / previous.popupWidth : 1
+        let x = direction == .rightToLeft ? current.size.width - previous.size.width * scale : 0
+        return CGAffineTransform(a: scale, b: 0, c: 0, d: 1, tx: x, ty: (current.size.height - previous.size.height) / 2)
+    }
 }
 
 private struct WaitChartPlot: Equatable {

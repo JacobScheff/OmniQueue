@@ -5,6 +5,22 @@ import UIKit
 
 private let mapToolbarSpacing: CGFloat = 8
 
+private struct MapAttributionPadding {
+    let horizontal: CGFloat
+    let vertical: CGFloat
+
+    init(crop: UIEdgeInsets = .zero, bottomInset: CGFloat, height: CGFloat) {
+        horizontal = max(crop.left, crop.right, bottomInset > 0 ? 6 : 0)
+        vertical = min(max(crop.bottom, bottomInset - 14), height / 2)
+    }
+
+    func footer(in screen: CGRect) -> CGRect {
+        let height: CGFloat = 36
+        return CGRect(x: screen.minX, y: screen.maxY - vertical - height,
+                      width: screen.width, height: height).intersection(screen)
+    }
+}
+
 struct ForecastsView: View {
     let planner: AppSession?
     @Binding var appearance: AppAppearance
@@ -21,6 +37,7 @@ struct ForecastsView: View {
     private let previewMapHeight: CGFloat = 330
     private let timelineTrackInset = 6.0
     private let mapAttributionClearance = 36.0
+    private let mapDockSpacing = 8.0
 
     private struct RideSelection: Identifiable {
         let park: ForecastPark
@@ -29,7 +46,7 @@ struct ForecastsView: View {
         var id: String { "\(park.id)/\(ride.id)" }
     }
 
-    private struct DockForecastPopup<Content: View>: View {
+    private struct MapForecastPopup<Content: View>: View {
         let inspection: RideSelection?
         let animation: Animation?
         @ViewBuilder let content: (RideSelection) -> Content
@@ -53,7 +70,7 @@ struct ForecastsView: View {
                         closing = false
                     }
                 } else if let presented {
-                    // Keep the chart in the hosted dock until its fade finishes.
+                    // Keep the chart mounted until its fade finishes.
                     withAnimation(animation, completionCriteria: .removed) {
                         closing = true
                     } completion: {
@@ -63,6 +80,19 @@ struct ForecastsView: View {
                     }
                 }
             }
+        }
+    }
+
+    private struct ForecastPopupLayout: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let content = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+            return CGSize(width: proposal.width ?? content.width,
+                          height: max(proposal.height ?? 0, content.height))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews[0].place(at: CGPoint(x: bounds.midX, y: bounds.maxY), anchor: .bottom,
+                              proposal: ProposedViewSize(width: bounds.width, height: nil))
         }
     }
 
@@ -205,6 +235,11 @@ struct ForecastsView: View {
         mapExpanded ? mapSurfaceFrame : previewMapFrame.intersection(mapSurfaceFrame)
     }
     @State private var expandedDockHeight: CGFloat = 0
+    @State private var compactTimelineHeight: CGFloat = 0
+    @State private var forecastPopupHeight: CGFloat = 0
+    private var expandedMapControlsHeight: CGFloat {
+        expandedDockHeight + (forecastRide == nil ? 0 : forecastPopupHeight + mapDockSpacing)
+    }
     @State private var badgeSizes: [String: CGSize] = [:]
     @State private var lastCamera: MapCamera?
     @State private var cameraFlight: CameraFlight?
@@ -569,33 +604,37 @@ struct ForecastsView: View {
                     let rightToLeft = layoutDirection == .rightToLeft
                     let inspection = forecastRide
                     let duration = reduceMotion ? 0 : 0.42
+                    let dockInset = mapAttributionClearance + safeArea.bottom
+                    let popupBottom = mapExpanded ? screen.maxY - dockInset - compactTimelineHeight - mapDockSpacing
+                        : card.maxY - 24
+                    let popupWidth = min(max(0, frame.width - 24), mapExpanded ? 350 : 290)
+                    let previewPadding = MapAttributionPadding(crop: mapCrop(of: card, in: screen),
+                                                               bottomInset: safeArea.bottom, height: screen.height)
+                    let expandedPadding = MapAttributionPadding(bottomInset: safeArea.bottom, height: screen.height)
 
-                    ZStack {
-                        ForecastMapSurface(
-                            content: mapSurface(park, crop: mapCrop(of: frame, in: screen), safeArea: safeArea),
-                            leadingControls: mapLeadingControls(park),
-                            trailingControls: mapResizeButton,
-                            parkPicker: mapParkPicker,
-                            dock: expandedMapDock(park, inspection: inspection, bottomInset: safeArea.bottom)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                                .ignoresSafeArea(.container),
-                            placement: .init(clipFrame: bounds, cornerRadius: cornerRadius,
-                                             toolbarFrame: frame, topInset: safeArea.top, rightToLeft: rightToLeft),
-                            dockHeight: expandedDockHeight, expanded: mapExpanded, duration: duration
-                        )
-
-                        ZStack {
-                            if !mapExpanded, let inspection {
-                                rideForecastPopup(inspection, expanded: false)
+                    ForecastMapSurface(
+                        content: mapSurface(park, attribution: mapExpanded ? expandedPadding : previewPadding),
+                        leadingControls: mapLeadingControls(park),
+                        trailingControls: mapResizeButton,
+                        parkPicker: mapParkPicker,
+                        dock: expandedMapDock(park, inspection: inspection, bottomInset: dockInset)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                            .ignoresSafeArea(.container),
+                        popup: ForecastPopupLayout {
+                            MapForecastPopup(inspection: inspection, animation: forecastPopupAnimation) { selection in
+                                rideForecastPopup(selection, width: popupWidth, expanded: mapExpanded)
+                                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { forecastPopupHeight = $0 }
                             }
-                        }
-                        .animation(forecastPopupAnimation, value: inspection?.id)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 24)
-                        .frame(width: card.width, height: card.height, alignment: .bottom)
-                        .position(x: card.midX, y: card.midY)
-                        .clipShape(window)
-                    }
+                        },
+                        placement: .init(clipFrame: bounds, cornerRadius: cornerRadius,
+                                         toolbarFrame: frame, topInset: safeArea.top, rightToLeft: rightToLeft,
+                                         previewFooter: previewPadding.footer(in: screen),
+                                         expandedFooter: expandedPadding.footer(in: screen),
+                                         popupAnchor: CGPoint(x: frame.midX, y: popupBottom)),
+                        dockHeight: expandedDockHeight,
+                        popupSize: inspection == nil ? .zero : CGSize(width: popupWidth, height: forecastPopupHeight),
+                        expanded: mapExpanded, duration: duration
+                    )
                     .frame(width: screen.width, height: screen.height)
                     .contentShape(window)
                 }
@@ -611,22 +650,20 @@ struct ForecastsView: View {
                             bottom: surface.maxY - visible.maxY, right: surface.maxX - visible.maxX)
     }
 
-    private func mapSurface(_ park: ForecastPark, crop: UIEdgeInsets, safeArea: EdgeInsets) -> some View {
+    private func mapSurface(_ park: ForecastPark, attribution: MapAttributionPadding) -> some View {
         let inspection = forecastRide
         let dismissPlanning = mapExpanded && showsMapPlanningMenu
         let pins = (showsParkSummaries ? store.parks : visibleParks).map { item in
             let data = store.data[item.id]
             return ParkPins(park: item, snapshot: waitSnapshot(data), rides: data?.rides ?? [])
         }
-        let sidePadding = max(crop.left, crop.right, safeArea.bottom > 0 ? 6 : 0)
-        let verticalPadding = min(max(crop.bottom, safeArea.bottom - 14), mapSurfaceSize.height / 2)
         return MapReader { proxy in
             let badges = clusterParkBadges(mapBadges(pins, itinerary: mapRoute), proxy: proxy)
                 .filter { !$0.isParkLabel || isVisibleParkLabel($0, proxy: proxy) }
             mapTiles(park, pins: pins, badges: badges, proxy: proxy)
                 // Position the native attribution with balanced insets to hold MapKit's projection at screen center.
-                .safeAreaPadding(.horizontal, sidePadding)
-                .safeAreaPadding(.vertical, verticalPadding)
+                .safeAreaPadding(.horizontal, attribution.horizontal)
+                .safeAreaPadding(.vertical, attribution.vertical)
                 .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
                 .background {
                     ForecastMapGestureObserver(onTap: inspection != nil || dismissPlanning ? {
@@ -673,33 +710,27 @@ struct ForecastsView: View {
         reduceMotion ? nil : .easeInOut(duration: 0.25)
     }
 
-    private func rideForecastPopup(_ inspection: RideSelection, expanded: Bool) -> some View {
-        forecastChart(inspection, height: expanded ? 144 : 122, dismiss: { forecastRide = nil })
-            .frame(maxWidth: expanded ? 350 : 290)
+    private func rideForecastPopup(_ inspection: RideSelection, width: CGFloat, expanded: Bool) -> some View {
+        forecastChart(inspection, height: expanded ? 144 : 122, popupWidth: width, dismiss: { forecastRide = nil })
+            .frame(width: width)
             .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ride-forecast-popup")
-            .frame(maxWidth: .infinity)
             .transition(.opacity.combined(with: .scale(scale: Self.forecastPopupScale, anchor: .bottom)))
     }
 
     private func expandedMapDock(_ park: ForecastPark, inspection: RideSelection?, bottomInset: CGFloat) -> some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            ZStack(alignment: .bottomTrailing) {
-                if inspection == nil {
-                    if showingRoute {
-                        routePanel(park, overMap: true)
-                    } else {
-                        mapPlanningMenu(park)
-                    }
+        VStack(alignment: .trailing, spacing: mapDockSpacing) {
+            if inspection == nil {
+                if showingRoute {
+                    routePanel(park, overMap: true)
+                } else {
+                    mapPlanningMenu(park)
                 }
-                DockForecastPopup(inspection: inspection, animation: forecastPopupAnimation) { selection in
-                    rideForecastPopup(selection, expanded: true)
-                }
-                .zIndex(1)
             }
             if inspection != nil || !showingRoute || showsRouteTimeline {
                 timelineCard(inspection?.park ?? park, compact: true, inspecting: inspection != nil)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { compactTimelineHeight = $0 }
             }
         }
         .animation(forecastPopupAnimation, value: inspection?.id)
@@ -707,7 +738,7 @@ struct ForecastsView: View {
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         // Keep MapKit’s attribution visible and tappable below the dock.
-        .padding(.bottom, mapAttributionClearance + bottomInset)
+        .padding(.bottom, bottomInset)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
             expandedDockHeight = height
         }
@@ -1096,7 +1127,7 @@ struct ForecastsView: View {
         // Let MapKit fit the bounds for this viewport, then ease to its camera.
         let framingMap = MKMapView(frame: CGRect(origin: .zero, size: mapSurfaceSize))
         if mapExpanded {
-            let bottom = min(expandedDockHeight, max(0, frame.height - 144))
+            let bottom = min(expandedMapControlsHeight, max(0, frame.height - 144))
             let padding = UIEdgeInsets(top: 56, left: 0, bottom: bottom, right: 0)
             framingMap.setVisibleMapRect(bounds, edgePadding: padding, animated: false)
         } else {
@@ -1653,10 +1684,11 @@ struct ForecastsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func forecastChart(_ selection: RideSelection, height: CGFloat = 235, dismiss: (() -> Void)? = nil) -> some View {
+    private func forecastChart(_ selection: RideSelection, height: CGFloat = 235, popupWidth: CGFloat? = nil,
+                               dismiss: (() -> Void)? = nil) -> some View {
         ForecastRideDetail(ride: selection.ride, park: selection.park, data: store.data[selection.park.id],
                            selectedTime: selectedTime, preferForecast: preferForecast, now: nowTick,
-                           selectTime: inspectTime, chartHeight: height,
+                           selectTime: inspectTime, chartHeight: height, popupWidth: popupWidth,
                            dismiss: dismiss, editPriority: dismiss == nil ? nil : {
             openRouteEditor(for: selection.park, section: .rides, ride: selection.ride)
         }, glassColorScheme: dismiss == nil ? nil : (aerial ? .dark : colorScheme))
@@ -1730,7 +1762,7 @@ struct ForecastsView: View {
         let map = MKMapView(frame: CGRect(origin: .zero, size: mapSurfaceSize))
         let crop = mapCrop(of: frame, in: mapSurfaceFrame)
         let side = min(90, frame.width * 0.23)
-        let bottom = mapExpanded ? min(expandedDockHeight + 28, frame.height * 0.45) : 36
+        let bottom = mapExpanded ? min(expandedMapControlsHeight + 28, frame.height * 0.45) : 36
         map.setVisibleMapRect(parkBounds(parks), edgePadding: UIEdgeInsets(top: crop.top + 78, left: crop.left + side,
                                                                          bottom: crop.bottom + bottom, right: crop.right + side), animated: false)
         var camera = MapCamera(map.camera)
@@ -1975,13 +2007,16 @@ private struct MapAnnotationTapStyle: PrimitiveButtonStyle {
     }
 }
 
-private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, Picker: View, Dock: View>: UIViewControllerRepresentable {
+private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, Picker: View, Dock: View, Popup: View>: UIViewControllerRepresentable {
     struct Placement: Equatable {
         let clipFrame: CGRect
         let cornerRadius: CGFloat
         let toolbarFrame: CGRect
         let topInset: CGFloat
         let rightToLeft: Bool
+        let previewFooter: CGRect
+        let expandedFooter: CGRect
+        let popupAnchor: CGPoint
     }
 
     let content: Content
@@ -1989,8 +2024,10 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
     let trailingControls: Trailing
     let parkPicker: Picker
     let dock: Dock
+    let popup: Popup
     let placement: Placement
     let dockHeight: CGFloat
+    let popupSize: CGSize
     let expanded: Bool
     let duration: TimeInterval
 
@@ -1999,25 +2036,22 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
     }
 
     func updateUIViewController(_ controller: SurfaceController, context: Context) {
-        withTransaction(context.transaction) {
-            controller.host.rootView = content
-            controller.leadingHost.rootView = leadingControls
-            controller.trailingHost.rootView = trailingControls
-            controller.pickerHost.rootView = parkPicker
-            controller.dockHost.rootView = dock
-        }
-        controller.place(placement, dockHeight: dockHeight, expanded: expanded, duration: duration)
+        controller.update(self, transaction: context.transaction)
     }
 
     final class SurfaceController: UIViewController {
-        let host: UIHostingController<Content>
-        let leadingHost: UIHostingController<Leading>
-        let trailingHost: UIHostingController<Trailing>
-        let pickerHost: UIHostingController<Picker>
-        let dockHost: UIHostingController<Dock>
+        private let host: UIHostingController<Content>
+        private let leadingHost: UIHostingController<Leading>
+        private let trailingHost: UIHostingController<Trailing>
+        private let pickerHost: UIHostingController<Picker>
+        private let dockHost: UIHostingController<Dock>
+        private let popupHost: UIHostingController<Popup>
         private let clipView = MapClipView()
+        private let attributionOverlay = UIView()
+        private weak var fadingAttribution: UIView?
         private let pickerClip = PickerClipView()
         private let dockClip = DockClipView()
+        private let popupContainer = ForecastPopupContainer()
         private var placement: Placement
         private var expanded: Bool
 
@@ -2027,6 +2061,7 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             trailingHost = UIHostingController(rootView: surface.trailingControls)
             pickerHost = UIHostingController(rootView: surface.parkPicker)
             dockHost = UIHostingController(rootView: surface.dock)
+            popupHost = UIHostingController(rootView: surface.popup)
             placement = surface.placement
             expanded = surface.expanded
             super.init(nibName: nil, bundle: nil)
@@ -2042,6 +2077,9 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             view.addSubview(clipView)
             attach(host, to: clipView)
             clipView.mapHost = host.view
+            attributionOverlay.isUserInteractionEnabled = false
+            attributionOverlay.accessibilityElementsHidden = true
+            clipView.addSubview(attributionOverlay)
             dockClip.clipsToBounds = true
             clipView.addSubview(dockClip)
             attach(dockHost, to: dockClip)
@@ -2050,6 +2088,9 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             attach(pickerHost, to: pickerClip)
             attach(leadingHost, to: clipView)
             attach(trailingHost, to: clipView)
+            clipView.addSubview(popupContainer)
+            attach(popupHost, to: popupContainer)
+            popupHost.view.layer.anchorPoint = CGPoint(x: 0.5, y: 1)
         }
 
         override func viewDidLayoutSubviews() {
@@ -2058,19 +2099,43 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             UIView.performWithoutAnimation {
                 host.view.bounds.size = view.bounds.size
                 dockHost.view.bounds.size = view.bounds.size
+                popupContainer.bounds.size = view.bounds.size
+                popupHost.view.bounds.size = popupContainer.bounds.size
+                popupHost.view.layer.position = popupContainer.bottomCenter
                 sizeToolbar()
                 applyPlacement()
             }
         }
 
-        func place(_ placement: Placement, dockHeight: CGFloat, expanded: Bool, duration: TimeInterval) {
+        func update(_ surface: ForecastMapSurface, transaction: Transaction) {
+            let placement = surface.placement
+            let dockHeight = surface.dockHeight
+            let expanded = surface.expanded
+            let resizing = expanded != self.expanded
+            let animatedResize = resizing && surface.duration > 0
+            let footers = animatedResize ? snapshotAttribution(expanding: expanded, placement: placement) : nil
+            let outgoingPopupSize = animatedResize ? presentedPopupSize : .zero
+            if resizing && !animatedResize {
+                attributionOverlay.subviews.forEach { $0.removeFromSuperview() }
+            }
+
+            withTransaction(transaction) {
+                host.rootView = surface.content
+                leadingHost.rootView = surface.leadingControls
+                trailingHost.rootView = surface.trailingControls
+                pickerHost.rootView = surface.parkPicker
+                dockHost.rootView = surface.dock
+                popupHost.rootView = surface.popup
+            }
             let dockHeightChanged = dockClip.interactiveHeight != dockHeight
             dockClip.interactiveHeight = dockHeight
             dockClip.isUserInteractionEnabled = expanded
             dockClip.accessibilityElementsHidden = !expanded
             pickerClip.isUserInteractionEnabled = expanded
             pickerClip.accessibilityElementsHidden = !expanded
-            let resizing = expanded != self.expanded
+            popupContainer.interactiveSize = resizing
+                ? preparePopupResize(from: outgoingPopupSize, to: surface.popupSize)
+                : surface.popupSize
             let toolbarChanged = resizing || placement.rightToLeft != self.placement.rightToLeft
             self.expanded = expanded
             guard resizing || placement != self.placement || (!expanded && dockHeightChanged) else { return }
@@ -2078,14 +2143,73 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             if toolbarChanged {
                 UIView.performWithoutAnimation { sizeToolbar() }
             }
-            if resizing, duration > 0 {
-                UIView.animate(withDuration: duration, delay: 0,
+            if animatedResize {
+                UIView.animate(withDuration: surface.duration, delay: 0,
                                options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
                     self.applyPlacement()
+                    footers?.fading?.alpha = 0
+                    self.popupHost.view.transform = .identity
+                } completion: { _ in
+                    footers?.fading?.removeFromSuperview()
+                    footers?.fixed?.removeFromSuperview()
                 }
             } else {
                 UIView.performWithoutAnimation { applyPlacement() }
             }
+        }
+
+        private var presentedPopupSize: CGSize {
+            let contentSize = popupContainer.interactiveSize
+            let scale = popupHost.view.layer.presentation()?.affineTransform() ?? .identity
+            return CGSize(width: contentSize.width * scale.a, height: contentSize.height * scale.d)
+        }
+
+        private func preparePopupResize(from start: CGSize, to popupSize: CGSize) -> CGSize {
+            guard let popupView = popupHost.viewIfLoaded else { return popupSize }
+            var destination = popupSize
+            UIView.performWithoutAnimation {
+                popupView.layer.removeAllAnimations()
+                popupView.transform = .identity
+                guard start.width > 0, start.height > 0, popupSize.width > 0 else { return }
+
+                // The chart lays out once at its destination size. The map animation scales that layer from its current size.
+                let height = popupHost.sizeThatFits(in: CGSize(width: popupContainer.bounds.width, height: 0)).height
+                guard height > 0 else { return }
+                destination.height = height
+                popupView.layoutIfNeeded()
+                popupView.transform = CGAffineTransform(scaleX: start.width / destination.width,
+                                                       y: start.height / destination.height)
+            }
+            return destination
+        }
+
+        private func snapshotAttribution(expanding: Bool, placement: Placement) -> (fading: UIView?, fixed: UIView?)? {
+            guard host.viewIfLoaded?.window != nil else { return nil }
+            let previewFooter = expanding ? self.placement.previewFooter.intersection(self.placement.clipFrame)
+                : placement.previewFooter
+            let expandedFooter = self.placement.expandedFooter
+
+            // Preserve the outgoing native footer while MapKit lays out the destination footer.
+            // On collapse, fade the uncovered preview area away to reveal its native attribution beneath it.
+            let fading = snapshotFooter(previewFooter)
+            let fixed = expanding || previewFooter.intersects(expandedFooter) ? nil : snapshotFooter(expandedFooter)
+            let previousOpacity = fadingAttribution?.layer.presentation()?.opacity ?? 0
+            attributionOverlay.subviews.forEach { $0.removeFromSuperview() }
+            if let fixed { attributionOverlay.addSubview(fixed) }
+            if let fading {
+                fading.alpha = 1 - CGFloat(previousOpacity)
+                attributionOverlay.addSubview(fading)
+            }
+            fadingAttribution = fading
+            return (fading, fixed)
+        }
+
+        private func snapshotFooter(_ frame: CGRect) -> UIView? {
+            guard !frame.isEmpty, let snapshot = host.view.resizableSnapshotView(
+                from: frame, afterScreenUpdates: false, withCapInsets: .zero
+            ) else { return nil }
+            snapshot.frame = frame
+            return snapshot
         }
 
         private func attach<V: View>(_ controller: UIHostingController<V>, to container: UIView) {
@@ -2112,6 +2236,10 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             clipView.layer.cornerRadius = placement.cornerRadius
             // Counter the clip's movement so the map stays centered on the screen.
             host.view.center = CGPoint(x: view.bounds.midX - clip.minX, y: view.bounds.midY - clip.minY)
+            attributionOverlay.frame = CGRect(x: -clip.minX, y: -clip.minY,
+                                              width: view.bounds.width, height: view.bounds.height)
+            popupContainer.center = CGPoint(x: placement.popupAnchor.x - clip.minX,
+                                            y: placement.popupAnchor.y - view.bounds.midY - clip.minY)
 
             let toolbar = placement.toolbarFrame
             let toolbarInset: CGFloat = 10
@@ -2174,6 +2302,16 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
 
             override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
                 point.y >= bounds.maxY - interactiveHeight && super.point(inside: point, with: event)
+            }
+        }
+
+        private final class ForecastPopupContainer: UIView {
+            var interactiveSize: CGSize = .zero
+            var bottomCenter: CGPoint { CGPoint(x: bounds.midX, y: bounds.maxY) }
+
+            override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+                CGRect(x: bounds.midX - interactiveSize.width / 2, y: bounds.maxY - interactiveSize.height,
+                       width: interactiveSize.width, height: interactiveSize.height).contains(point)
             }
         }
     }
