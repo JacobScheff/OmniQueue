@@ -11,7 +11,7 @@ from struct import Struct
 from zoneinfo import ZoneInfo
 from urllib.parse import parse_qs, urlsplit
 from concurrent.futures import ThreadPoolExecutor
-from ml.parks import PARKS, get_park
+from ml.parks import PARKS, correct_schedule, get_park
 
 import httpx
 from google.api_core.exceptions import AlreadyExists, GoogleAPIError
@@ -43,6 +43,8 @@ def fetch_park_data(client, endpoint, field, park=None):
     payload = response.json()
     if payload.get("id") != park_id or not isinstance(payload.get(field), list):
         raise ValueError(f"Invalid park {endpoint} response")
+    if field == "schedule":
+        return correct_schedule(park_id, payload[field])
     return payload[field]
 
 

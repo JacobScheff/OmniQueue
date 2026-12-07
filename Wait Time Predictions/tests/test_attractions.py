@@ -11,11 +11,11 @@ from types import SimpleNamespace
 import torch
 
 from ml.attractions import EXCLUDED_ATTRACTIONS, is_excluded, modeling_day
-from ml.data import MISSING, TOKEN_LABELS, save_dataset
+from ml.data import CLOSED, DOWN, MISSING, OVERFLOW, TOKEN_LABELS, save_dataset
 from ml.model import WaitPredictor
 from ml.run import predict
 from ml.test import evaluate
-from ml.train import train
+from ml.train import split_dates, train
 from ml.visualize import PARK_ID, Visualizer
 
 
@@ -126,6 +126,25 @@ class ExclusionPipelineTests(unittest.TestCase):
         self.save()
         with self.assertRaisesRegex(ValueError, "no eligible attractions"):
             train(self.settings)
+
+    def test_training_uses_only_attractions_with_recorded_numeric_waits_in_its_split(self):
+        train_dates, _, _ = split_dates(self.days, self.settings.TRAIN_SPLIT, self.settings.VAL_SPLIT,
+                                        self.settings.TEST_SPLIT, seed=self.settings.SEED)
+        extras = [{"id": "status", "name": "Status only"}, {"id": "held-out", "name": "Holdout waits"},
+                  {"id": "inferred", "name": "Interpolated waits"}]
+        for date, day in self.days.items():
+            day["rides"] = [*day["rides"], *extras]
+            day["interpolated_ticks"] = {str(day["timestamps"][1]): True}
+            for index, row in enumerate(day["tokens"]):
+                row[0], row[-1] = 0, OVERFLOW
+                row.extend([DOWN, CLOSED if date in train_dates else 5, 5 if index == 1 else MISSING])
+        self.save()
+
+        with redirect_stdout(io.StringIO()):
+            train(self.settings)
+        checkpoint = torch.load(self.settings.CHECKPOINT, weights_only=True)
+        self.assertEqual(checkpoint["rides"], self.kept)
+        self.assertEqual(checkpoint["model_config"]["num_rides"], 2)
 
 
 if __name__ == "__main__":

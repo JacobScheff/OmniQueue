@@ -527,7 +527,7 @@ function initMap() {
   })
     .setView([33.8130, -117.9191], 17);
   L.control.zoom({position: "bottomright"}).addTo(state.map);
-  // Global aerial coverage for both Anaheim and Orlando.
+  // All parks use the same worldwide imagery layer.
   state.layers.aerial = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
     maxNativeZoom: 19, maxZoom: 21,
     attribution: 'Imagery &copy; <a href="https://www.esri.com/">Esri</a>, Maxar, Earthstar Geographics, and the GIS User Community',
@@ -1159,9 +1159,18 @@ async function reloadPark() {
 let taskTimer = null;
 function renderStopTraining(task) {
   state.jobId = task.id || null;
-  $("stop-training").hidden = task.action !== "train" || !["queued", "running", "cancelling"].includes(task.state);
-  $("stop-training").disabled = task.state === "cancelling" || state.stopping;
-  $("stop-training").textContent = task.state === "cancelling" ? "Stopping & discarding..." : "Stop & discard model";
+  const training = task.action === "train";
+  const cancelling = task.state === "cancelling";
+  const keeping = task.stop_mode === "keep";
+  const discard = $("stop-training");
+  const keep = $("stop-keep-training");
+  discard.hidden = !training || !["queued", "running", "cancelling"].includes(task.state);
+  keep.hidden = !training || !["running", "cancelling"].includes(task.state);
+  discard.disabled = cancelling || state.stopping;
+  keep.disabled = discard.disabled || !task.can_keep;
+  discard.textContent = cancelling && !keeping ? "Stopping & discarding..." : "Stop & discard model";
+  keep.textContent = cancelling && keeping ? "Stopping & keeping..." : "Stop & keep model";
+  keep.title = !cancelling && !task.can_keep ? "Available after the first checkpoint is saved" : "";
 }
 
 function renderAllLive(task) {
@@ -1208,7 +1217,7 @@ async function pollTask() {
     $("job-dot").hidden = !busy;
     $("task-state").textContent = task.state[0].toUpperCase() + task.state.slice(1);
     $("job-name").textContent = task.name ? `${task.action === "train" ? "Training" : task.action === "test" ? "Testing" : "Refreshing"}: ${task.name}` : "Training & evaluation log";
-    $("task-status").textContent = task.error || (task.state === "cancelled" ? "Training stopped. The unfinished model was discarded. The previously selected model is unchanged." : task.state === "cancelling" ? "Stopping the training process and removing this run's unfinished model files..." : task.state === "idle" ? "Ready when you are." : task.state === "complete" ? (task.action === "train" ? "Training finished. This named model is saved in the model library." : task.action === "test" ? "Evaluation finished. Results are saved with this model." : "Data refresh finished.") : task.state === "queued" ? "Queued behind another park's job. Your saved progress is safe." : "Working — output appears below as each step finishes.");
+    $("task-status").textContent = task.error || task.message || (task.state === "cancelled" ? "Training stopped. The unfinished model was discarded. The previously selected model is unchanged." : task.state === "cancelling" ? "Stopping the training process and removing this run's unfinished model files..." : task.state === "idle" ? "Ready when you are." : task.state === "complete" ? (task.action === "train" ? "Training finished. This named model is saved in the model library." : task.action === "test" ? "Evaluation finished. Results are saved with this model." : "Data refresh finished.") : task.state === "queued" ? "Queued behind another park's job. Your saved progress is safe." : "Working — output appears below as each step finishes.");
     if (task.total) { $("task-progress").max = task.total; $("task-progress").value = task.current; }
     else $("task-progress").removeAttribute("value");
     const elapsed = task.elapsed_seconds ? ` · ${Math.floor(task.elapsed_seconds / 60)}m ${task.elapsed_seconds % 60}s` : "";
@@ -1222,7 +1231,7 @@ async function pollTask() {
     let reloaded = false;
     if (task.id && !busy && state.handledJob !== task.id) {
       state.handledJob = task.id;
-      if (task.state === "cancelled") state.selectedModel = null;
+      if (task.state === "cancelled" && task.discarded !== false) state.selectedModel = null;
       else if (task.model_id) state.selectedModel = task.model_id;
       if (["complete", "cancelled"].includes(task.state)) {
         await reloadPark();
@@ -1293,6 +1302,7 @@ async function selectPark(park) {
   state.jobId = null;
   state.stopping = false;
   $("stop-training").hidden = true;
+  $("stop-keep-training").hidden = true;
   await reloadPark();
   await pollTask();
 }
@@ -1323,18 +1333,21 @@ $("focus-training").addEventListener("click", () => {
 $("focus-library").addEventListener("click", () => {
   showJobConsole(false); $("model-library").open = true; $("model-library").scrollIntoView({block:"nearest", behavior:"smooth"});
 });
-$("stop-training").addEventListener("click", async () => {
+async function stopTraining(keepModel) {
   if (!state.jobId || state.stopping) return;
   const park = state.park;
   state.stopping = true;
   $("stop-training").disabled = true;
+  $("stop-keep-training").disabled = true;
   try {
     await api("/api/action", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({park, action: "cancel", job_id: state.jobId})});
+      body: JSON.stringify({park, action: "cancel", job_id: state.jobId, keep_model: keepModel})});
     if (park === state.park) await pollTask();
   } catch (error) { $("task-status").textContent = error.message; }
   finally { state.stopping = false; }
-});
+}
+$("stop-training").addEventListener("click", () => stopTraining(false));
+$("stop-keep-training").addEventListener("click", () => stopTraining(true));
 $("download-log").addEventListener("click", async () => {
   try {
     const response = await fetch(`/api/task-log?park=${encodeURIComponent(state.park)}`);

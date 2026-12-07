@@ -17,7 +17,7 @@ python -m ml.forecast_admin activate --park disneyland --version FULL_PUBLISHED_
 
 The second command reactivates an existing published version after checking its checksum again.
 
-Open **iOS Models** in the lab to check all ten parks at once. The page lists saved runs separately, groups each run's best and latest slots, and shows the one active published version per park. **Publish best** replaces that park's current iOS selection and keeps previous versions available for rollback. Local publishing uses the repository's Firebase project by default. Set `GOOGLE_CLOUD_PROJECT` to switch to a staging project.
+Open **iOS Models** in the lab to check every park at once. The page lists saved runs separately, groups each run's best and latest slots, and shows the one active published version per park. **Publish best** replaces that park's current iOS selection and keeps previous versions available for rollback. Local publishing uses the repository's Firebase project by default. Set `GOOGLE_CLOUD_PROJECT` to switch to a staging project.
 
 ### Render Free
 
@@ -35,7 +35,7 @@ The ML code and interactive map are in `ml/`. Start the shared park lab from thi
 .venv/Scripts/python.exe app.py --device auto
 ```
 
-Or use `python app.py --device auto` with an interpreter containing `requirements-model.txt`. The lab opens at `http://127.0.0.1:8766`. Choose **Disneyland**, **California Adventure**, **Magic Kingdom**, **Animal Kingdom**, **Hollywood Studios**, **EPCOT**, **Universal Studios Hollywood**, **Universal Studios Florida**, **Islands of Adventure**, or **Epic Universe**. Each park has independent dates, raw history, attraction coordinates, trained models, and model selection. California uses Pacific time; Florida uses Eastern time, including daylight saving changes. The aerial map covers all ten parks and can fall back to streets if imagery is unavailable.
+Or use `python app.py --device auto` with an interpreter containing `requirements-model.txt`. The lab opens at `http://127.0.0.1:8766`. The **Park** menu includes the Disney and Universal parks, Knott's Berry Farm, SeaWorld San Diego, SeaWorld Orlando, Six Flags Magic Mountain, Six Flags Discovery Kingdom, Busch Gardens Tampa Bay, Cedar Point, Dollywood, and Hersheypark. Each park has independent dates, raw history, attraction coordinates, trained models, and model selection. Each park uses its local time zone. The aerial map can fall back to streets if imagery is unavailable.
 
 **Data & models** opens a full-width model workshop. Name a new model, choose the maximum epochs and train/validation/test percentages, and review the randomized whole-day counts, ranges and exact date assignments before starting. Each run saves separately, so new training never overwrites an earlier named run. With validation enabled, the best validation checkpoint and latest completed epoch are saved automatically; without validation, the final training epoch is saved. **Use this model for forecasts when training finishes** is checked by default; uncheck it to keep the current map model active.
 
@@ -65,7 +65,7 @@ python ml/run.py 18:00 --park epcot
 python ml/test.py --park epcot
 ```
 
-The existing ThemeParks.wiki key file and `THEMEPARKS_API_KEY` continue to work. Firestore uses `CREDENTIALS`, defaults to `credentials/credentials.json` if present, then tries `FIRESTORE_SERVICE_ACCOUNT_JSON` or Google application credentials. Redeploy the collector to include all ten parks in the existing five-minute scheduler call, or use `?park=epcot` to collect one. No additional scheduler job is needed for each park. `GET /api/collect` is a read-only readiness check listing the active park slugs; collection still uses authenticated POST. If `COLLECTOR_PARKS` is explicitly set in production, include the new slugs or remove that override.
+The existing ThemeParks.wiki key file and `THEMEPARKS_API_KEY` continue to work. Firestore uses `CREDENTIALS`, defaults to `credentials/credentials.json` if present, then tries `FIRESTORE_SERVICE_ACCOUNT_JSON` or Google application credentials. Redeploy the collector to include all supported parks in the existing five-minute scheduler call, or use `?park=epcot` to collect one. `GET /api/collect` lists the active park slugs. Collection uses authenticated POST. If `COLLECTOR_PARKS` is set in production, include the new slugs or remove that override.
 
 After deployment, wait 6–7 minutes and verify scheduled Firebase collection before backfilling recent gaps. New parks can stay empty until **Refresh all data** is clicked. For a permanent handoff, run `python ml/data.py --park epic-universe --firestore-start-date YYYY-MM-DD` with the first operating date owned by the collector. This stores `firestore_start_date` in that park's dataset. ThemeParks.wiki backfills stop before that date, including during **Re-fetch history**; new dates refresh from Firebase. The recent retrievable API tail can fill older gaps before the archive is finalized, but those API-only days remain provisional and excluded from training until a later history refresh finalizes them. **Refresh live** never queries before the handoff. The marker cannot be changed accidentally by rerunning the command with another date. A park that is closed begins recording at its next published opening; waiting does not manufacture observations outside operating hours.
 

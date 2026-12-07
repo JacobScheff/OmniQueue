@@ -18,7 +18,7 @@ if __package__ in (None, ""):
 from ml import config
 from ml.attractions import is_excluded
 from ml.data import (
-    CLOSED, DOWN, REFURBISHMENT, TICK_SECONDS, TOKEN_LABELS, UNKNOWN, VOCAB_SIZE,
+    CLOSED, DOWN, OVERFLOW, REFURBISHMENT, TICK_SECONDS, TOKEN_LABELS, UNKNOWN, VOCAB_SIZE,
     align_day, load_dataset, time_features,
 )
 from ml.model import build_model, select_device, token_loss
@@ -311,9 +311,16 @@ def train(settings=config):
                     if is_excluded(ride) or (eligible is not None and ride["id"] not in eligible)}
     ride_by_id = {ride["id"]: ride for day in training for ride in day["rides"]
                   if ride["id"] not in excluded_ids}
-    rides = [ride_by_id[key] for key in sorted(ride_by_id)]
+    timed_ids = set()
+    for day in training:
+        tokens = np.asarray(day["tokens"])
+        if interpolated := day.get("interpolated_ticks"):
+            tokens = tokens[[str(tick) not in interpolated for tick in day["timestamps"]]]
+        has_wait = ((tokens >= 0) & (tokens <= OVERFLOW)).any(axis=0)
+        timed_ids.update(ride["id"] for ride, timed in zip(day["rides"], has_wait) if timed)
+    rides = [ride_by_id[key] for key in sorted(ride_by_id.keys() & timed_ids)]
     if not rides:
-        raise ValueError("Dataset contains no eligible attractions after exclusions")
+        raise ValueError("Dataset contains no eligible attractions with numeric wait readings in the training split")
     train_days = Days(training, rides, park.tz)
     if not train_days:
         raise ValueError("Dataset needs an operating day with at least two snapshots")

@@ -20,7 +20,7 @@ from ml import data as data_module
 from ml.data import expected_ticks, export, export_firestore, load_dataset, save_dataset, set_firestore_start_date, time_features
 from ml.history_api import RateBudget, retry_delay
 from ml.lab import ParkLab
-from ml.parks import PARKS, get_park, settings_for
+from ml.parks import PARKS, correct_schedule, get_park, settings_for
 from ml.run import park_timestamp, predict
 from ml.train import train
 from ml.visualize import Visualizer, load_locations
@@ -94,16 +94,42 @@ class ParkTests(unittest.TestCase):
             self.assertEqual(handler.respond.call_args.args, (502,))
             self.assertEqual(handler.respond.call_args.kwargs["inserted"], len(PARKS) - 1)
 
-    def test_universal_parks_have_independent_identities_timezones_and_paths(self):
-        slugs = ("universal-studios-hollywood", "universal-studios-florida", "islands-of-adventure", "epic-universe")
-        self.assertEqual(len(PARKS), 10)
-        self.assertEqual(len({get_park(slug).id for slug in slugs}), 4)
-        self.assertEqual(get_park(slugs[0]).timezone, "America/Los_Angeles")
-        self.assertTrue(all(get_park(slug).timezone == "America/New_York" for slug in slugs[1:]))
-        for slug in slugs:
-            park = get_park(slug)
-            self.assertEqual(get_park(park.id), park)
-            self.assertEqual(settings_for(park, migrate=False).DATASET.parent.name, slug)
+    def test_parks_have_independent_identities_timezones_and_paths(self):
+        pacific = {
+            "disneyland", "california-adventure", "universal-studios-hollywood", "knotts-berry-farm",
+            "seaworld-san-diego", "six-flags-magic-mountain", "six-flags-discovery-kingdom",
+        }
+        eastern = {
+            "magic-kingdom", "animal-kingdom", "hollywood-studios", "epcot", "universal-studios-florida",
+            "islands-of-adventure", "epic-universe", "seaworld-orlando", "busch-gardens-tampa-bay",
+            "cedar-point", "dollywood", "hersheypark",
+        }
+        self.assertEqual(set(PARKS), pacific | eastern)
+        self.assertEqual(len({park.id for park in PARKS.values()}), len(PARKS))
+        for slug, park in PARKS.items():
+            with self.subTest(park=slug):
+                self.assertEqual(get_park(park.id), park)
+                self.assertEqual(park.timezone, "America/Los_Angeles" if slug in pacific else "America/New_York")
+                self.assertEqual(settings_for(park, migrate=False).DATASET.parent.name, slug)
+
+    def test_seaworld_san_diego_historical_closes_stay_on_the_operating_date(self):
+        park = get_park("seaworld-san-diego")
+        cases = (
+            ("2026-02-13", "2026-02-14T19:00:00-08:00", 108),
+            ("2026-02-14", "2026-02-16T20:00:00-08:00", 120),
+            ("2026-02-15", "2026-02-17T20:00:00-08:00", 120),
+        )
+        for day, closing_time, count in cases:
+            with self.subTest(day=day):
+                original = [{"date": day, "type": "OPERATING", "openingTime": f"{day}T10:00:00-08:00",
+                             "closingTime": closing_time}]
+                corrected = correct_schedule(park.id, original)
+                ticks, closing = expected_ticks(date.fromisoformat(day), corrected, park.tz)
+                self.assertEqual(len(ticks), count)
+                self.assertEqual(datetime.fromtimestamp(closing, park.tz).date().isoformat(), day)
+                self.assertEqual(original[0]["closingTime"], closing_time)
+                self.assertEqual(correct_schedule(park.id, corrected), corrected)
+                self.assertEqual(correct_schedule(get_park("seaworld-orlando").id, original), original)
 
     def test_collector_readiness_exposes_active_parks_without_credentials_or_writes(self):
         handler = object.__new__(collect.handler)

@@ -396,6 +396,41 @@ class ModelStudioTests(unittest.TestCase):
             release.set()
             blocker.result(timeout=5)
 
+    def test_stopping_and_keeping_training_preserves_checkpoints_and_selects_latest(self):
+        identifier, best = self.lab.library.create(self.app)
+        latest = best.with_suffix(".latest.pt")
+        process = Mock()
+        process.poll.return_value = None
+        future = Future()
+        future.set_running_or_notify_cancel()
+        task = {"id": "job", "state": "running", "action": "train", "model_id": identifier,
+                "_checkpoint": best, "_process": process, "_cancel": threading.Event(), "future": future,
+                "_log_path": self.root / "training.log", "log": deque()}
+        self.lab.tasks["epcot"] = task
+        active_checkpoint = self.app.settings.CHECKPOINT
+        payload = {"park": "epcot", "action": "cancel", "job_id": "job", "keep_model": True}
+
+        self.assertFalse(self.lab.status("epcot")["can_keep"])
+        with self.assertRaisesRegex(ValueError, "first checkpoint"):
+            self.lab.action(payload)
+        process.kill.assert_not_called()
+
+        best.parent.mkdir(parents=True)
+        best.write_bytes(b"best checkpoint")
+        latest.write_bytes(b"latest checkpoint")
+        self.assertTrue(self.lab.status("epcot")["can_keep"])
+        self.assertEqual(self.lab.action(payload)["state"], "cancelling")
+        process.kill.assert_called_once()
+        self.lab._finish_cancel(task, self.app)
+
+        status = self.lab.status("epcot")
+        self.assertEqual(status["state"], "cancelled")
+        self.assertFalse(status["discarded"])
+        self.assertEqual(self.lab.library.resolve(self.app, status["model_id"]), latest)
+        self.assertEqual(best.read_bytes(), b"best checkpoint")
+        self.assertEqual(latest.read_bytes(), b"latest checkpoint")
+        self.assertEqual(self.app.settings.CHECKPOINT, active_checkpoint)
+
     def test_discard_refuses_paths_outside_the_generated_park_run(self):
         identifier, path = self.lab.library.create(self.app)
         other = self.root / "other-model/best.pt"

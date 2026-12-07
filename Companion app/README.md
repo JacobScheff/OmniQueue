@@ -1,12 +1,14 @@
 # OmniQueue Companion (iOS)
 
-OmniQueue opens to **Park Map**, with a MapKit preview for the ten parks in the Python wait-time lab. Tap the park name in the preview or the pin button in full screen to switch parks. The preview shows operating hours below the park name in the park’s time zone. Pan, rotate, tilt, or zoom directly on the map and tap a wait badge for attraction details. The scrubber shows opening and closing times in both map views. It moves through the focused park’s operating day and shows other visible parks’ waits at the same instant. **Now** returns to live waits. The attraction chart shows recorded waits, the current median forecast, and its 10th–90th percentile range. Displaying position and heading on the map uses optional Apple Maps location access. Native Apple Maps attribution stays visible and interactive.
+OmniQueue opens to **Park Map**, with a MapKit preview for the parks in the Python wait-time lab. Tap the park name in the preview or the pin button in full screen to switch parks. The preview shows operating hours below the park name in the park’s time zone. Pan, rotate, tilt, or zoom directly on the map and tap a wait badge for attraction details. The scrubber shows opening and closing times in both map views. It moves through the focused park’s operating day and shows other visible parks’ waits at the same instant. **Now** returns to live waits. The attraction chart shows recorded waits, the current median forecast, and its 10th–90th percentile range. Displaying position and heading on the map uses optional Apple Maps location access. Native Apple Maps attribution stays visible and interactive.
 
 **Map options** opens **Attractions** for the selected park, with searchable wait listings and attraction charts. **Settings** in the same menu contains appearance and support. When viewing Disneyland, it also offers a reset for saved route defaults.
 
 The iOS interface is available in English, Spanish, French, German, Brazilian Portuguese, Japanese, Simplified Chinese, and Traditional Chinese. OmniQueue follows the language selected for the app in iOS Settings, or the device’s preferred language if there’s no app-specific choice. Times use the device’s regional format and the park’s local time zone. Park and attraction names are supplied by the park data feeds and bundled catalog.
 
 The forecast service must include the current `legal_starts` logic: seasonal attractions absent from today’s collector catalog use the model’s existing UNKNOWN slots instead of blocking the entire park’s forecasts. Deploy the updated service as well as rebuilding the iOS app for the Universal forecast fix.
+
+The app reads its park list from the forecast service, and live waits come from ThemeParks.wiki. New parks appear when the service publishes the catalog. Recorded waits depend on the collector, and forecasts and forecast-based routes require an active model for the park. Rebuild the iOS app to include new walkway snapshots.
 
 ### Lightning Lane drops
 
@@ -18,7 +20,7 @@ On the full-screen map, tap the route icon above the bottom-right of the timelin
 
 The map route uses the [DP itinerary explorer](../Park/docs/dp-planner.md) in `Park/plan.py` as its reference. The Swift search uses the p90 wait forecast at each five-minute queue-entry opportunity, ride duration, a five-minute buffer, squared preference rewards, walking costs, and operating probability when supplied. The route includes every outstanding must-do and schedules queue entries during park hours using the available forecasts. The route panel shows the itinerary automatically. Swipe through the stops to see where to go and when. The search explores a fixed number of candidates at most and breaks ties consistently. The same forecast, visit settings, ride history, and starting time produce the same itinerary. Browse tied alternatives in **Route actions → Other routes**.
 
-The app computes routes on-device from the downloaded forecast, attraction coordinates, and bundled OpenStreetMap walkways for all ten parks. The route starts and ends at the mapped entrance by default. Blue lines follow the original walkway vertices. Where a walkway is missing or an attraction is off the mapped network, the itinerary estimates walking time and the map leaves the gap open. Missing ride durations are estimated at five minutes, and attractions without locations can’t be scheduled. Tap a scheduled ride to show waits at its planned queue-entry time. The route summary shows that time while the slider is hidden. Open **Route actions → Show wait timeline** to scrub while viewing a route on the expanded map. Tap **Fit route** to bring the itinerary into view.
+The app computes routes on-device from the downloaded forecast, attraction coordinates, and bundled OpenStreetMap walkways. The route starts and ends at the mapped entrance by default. Blue lines follow the original walkway vertices. Where a walkway is missing or an attraction is off the mapped network, the itinerary estimates walking time and the map leaves the gap open. Missing ride durations are estimated at five minutes, and attractions without locations can’t be scheduled. Tap a scheduled ride to show waits at its planned queue-entry time. The route summary shows that time while the slider is hidden. Open **Route actions → Show wait timeline** to scrub while viewing a route on the expanded map. Tap **Fit route** to bring the itinerary into view.
 
 ### Build
 
@@ -82,6 +84,6 @@ Set a build number higher than the last uploaded build before archiving. In the 
 6. Lead with Park Map in screenshots, show the route editor, and describe the independent app in the listing.
 7. Suggested review notes:
 
-> OmniQueue is an independent app that opens to a map of ten theme parks. There is no login. Tap the park name to switch parks, then use the timeline to view today’s recorded waits and predictions. Tap Plan Route or Ride priorities to customize an on-device itinerary for the selected park.
+> OmniQueue is an independent theme park map with no login. Tap the park name to switch parks, then use the timeline to view today’s recorded waits and predictions. Tap Plan Route or Ride priorities to customize an on-device itinerary for the selected park.
 
 OmniQueue is not affiliated with, authorized by, or endorsed by The Walt Disney Company. Wait times are unofficial estimates powered by ThemeParks.wiki.

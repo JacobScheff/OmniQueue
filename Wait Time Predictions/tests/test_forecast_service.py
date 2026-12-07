@@ -13,7 +13,7 @@ from ml.data import MISSING
 from ml.forecast_admin import publish_model
 from ml.forecast_service import ForecastBusy, ForecastService, legal_starts
 from ml.forecast_store import CHECKPOINT_CHUNK_SIZE, ForecastStore, digest, published_models
-from ml.parks import get_park
+from ml.parks import PARKS, get_park
 
 
 class ForecastServiceTests(unittest.TestCase):
@@ -214,7 +214,7 @@ class ForecastServiceTests(unittest.TestCase):
         backend.dates.return_value = [{"date": str(index)} for index in range(32)]
         backend.forecast.side_effect = ForecastBusy("Busy")
         client = create_app(backend).test_client()
-        self.assertEqual(len(client.get("/v1/parks").json["parks"]), 10)
+        self.assertEqual(client.get("/v1/parks").json["parks"], [park.metadata() for park in PARKS.values()])
         base = "/v1/parks/disneyland"
         first = client.get(f"{base}/day", headers={"Accept-Encoding": "gzip"})
         self.assertEqual(first.headers["Content-Encoding"], "gzip")

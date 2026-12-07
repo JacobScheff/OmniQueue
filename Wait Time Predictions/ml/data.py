@@ -134,17 +134,26 @@ def expected_ticks(day, schedule, park_timezone=PARK_TIMEZONE):
         opens = datetime.fromisoformat(session["openingTime"])
         if opens.tzinfo is None:
             raise ValueError("Invalid scheduled operating hours")
-        if opens.astimezone(park_timezone).date() != day:
+        local_open = opens.astimezone(park_timezone)
+        if local_open.date() != day:
             continue
         closes = datetime.fromisoformat(session["closingTime"])
         if closes.tzinfo is None:
             raise ValueError("Invalid scheduled operating hours")
-        local_close = closes.astimezone(park_timezone)
-        if (session["type"] == "OPERATING" and closes < opens
-                and local_close.date() == day and local_close.time() in (time(0), time(1))):
-            # Some archived overnight closes use the opening date. Keep only
-            # the part of those sessions before midnight.
-            closes = datetime.combine(day + timedelta(days=1), time.min, park_timezone)
+        if closes < opens:
+            local_close = closes.astimezone(park_timezone)
+            close_time = local_close.time()
+            if (session["type"] == "OPERATING" and local_close.date() == day - timedelta(days=1)
+                    and close_time > local_open.time()):
+                # The archive sometimes labels a daytime close with the previous date.
+                closes = datetime.combine(day, close_time, park_timezone)
+            elif local_close.date() == day and close_time in (time(0), time(1)):
+                if session["type"] == "TICKETED_EVENT":
+                    # An evening event's early-morning close belongs to the next date.
+                    closes = datetime.combine(day + timedelta(days=1), close_time, park_timezone)
+                elif session["type"] == "OPERATING":
+                    # Keep existing coverage for ambiguous regular-hours rows before midnight.
+                    closes = datetime.combine(day + timedelta(days=1), time.min, park_timezone)
         if closes <= opens:
             raise ValueError("Invalid scheduled operating hours")
         start, end = int(opens.timestamp()), int(closes.timestamp())

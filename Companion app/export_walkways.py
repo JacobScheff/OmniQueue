@@ -26,6 +26,15 @@ BOUNDS = {
     "universal-studios-florida": (28.4738, -81.4755, 28.4830, -81.4610),
     "islands-of-adventure": (28.4665, -81.4752, 28.4763, -81.4620),
     "epic-universe": (28.4337, -81.4580, 28.4510, -81.4385),
+    "knotts-berry-farm": (33.8395, -118.0060, 33.8510, -117.9940),
+    "seaworld-san-diego": (32.7570, -117.2390, 32.7710, -117.2170),
+    "seaworld-orlando": (28.3990, -81.4730, 28.4200, -81.4490),
+    "six-flags-magic-mountain": (34.4170, -118.6070, 34.4320, -118.5870),
+    "six-flags-discovery-kingdom": (38.1290, -122.2440, 38.1480, -122.2240),
+    "busch-gardens-tampa-bay": (28.0260, -82.4310, 28.0480, -82.4110),
+    "cedar-point": (41.4710, -82.6990, 41.4930, -82.6760),
+    "dollywood": (35.7840, -83.5430, 35.8040, -83.5190),
+    "hersheypark": (40.2810, -76.6740, 40.2970, -76.6480),
 }
 # OSM nodes on guest walkways at the main entrances.
 ENTRANCES = {
@@ -39,6 +48,15 @@ ENTRANCES = {
     "universal-studios-florida": 2933208608,
     "islands-of-adventure": 2685159072,
     "epic-universe": 12700754981,
+    "knotts-berry-farm": 1267974520,
+    "seaworld-san-diego": 2928897508,
+    "seaworld-orlando": 5310945195,
+    "six-flags-magic-mountain": 6496123859,
+    "six-flags-discovery-kingdom": 9827619693,
+    "busch-gardens-tampa-bay": 2912259184,
+    "cedar-point": 8824492330,
+    "dollywood": 5397742188,
+    "hersheypark": 10293894896,
 }
 WALKING_HIGHWAYS = {"pedestrian", "footway", "path", "steps", "corridor", "living_street"}
 WALKING_ACCESS = {"yes", "designated", "permissive", "official", "customers"}

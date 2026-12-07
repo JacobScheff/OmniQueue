@@ -69,6 +69,33 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(closing, midnight)
                 self.assertEqual(ticks[-1], midnight - 300)
 
+    def test_misdated_regular_hours_close_on_the_opening_date(self):
+        park_timezone = ZoneInfo("America/Los_Angeles")
+        day = date(2026, 1, 9)
+        session = {"type": "OPERATING", "openingTime": "2026-01-09T10:00:00-08:00",
+                   "closingTime": "2026-01-08T18:00:00-08:00"}
+        ticks, closing = expected_ticks(day, [session], park_timezone)
+        self.assertEqual(len(ticks), 96)
+        self.assertEqual(ticks[0], datetime(2026, 1, 9, 10, tzinfo=park_timezone).timestamp())
+        self.assertEqual(closing, datetime(2026, 1, 9, 18, tzinfo=park_timezone).timestamp())
+
+        session["closingTime"] = "2026-01-08T09:00:00-08:00"
+        with self.assertRaisesRegex(ValueError, "Invalid scheduled operating hours"):
+            expected_ticks(day, [session], park_timezone)
+
+    def test_misdated_ticketed_event_closes_the_following_morning(self):
+        park_timezone = ZoneInfo("America/New_York")
+        day = date(2026, 9, 11)
+        for hour, count in ((0, 60), (1, 72)):
+            with self.subTest(hour=hour):
+                session = {"type": "TICKETED_EVENT", "openingTime": "2026-09-11T19:00:00-04:00",
+                           "closingTime": f"2026-09-11T{hour:02}:00:00-04:00"}
+                ticks, closing = expected_ticks(day, [session], park_timezone)
+                self.assertEqual(len(ticks), count)
+                self.assertEqual(closing, datetime(2026, 9, 12, hour, tzinfo=park_timezone).timestamp())
+                self.assertEqual(ticks[-1], closing - 300)
+                self.assertEqual(expected_ticks(date(2026, 9, 12), [session], park_timezone), ([], 0))
+
     def test_day_requires_both_boundaries_and_fills_short_interior_gaps(self):
         ticks = [1793548800 + 300 * i for i in range(4)]
         snapshots, catalogs = [], {}

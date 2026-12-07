@@ -51,6 +51,9 @@ class ParkLab:
                 result["elapsed_seconds"] = max(
                     0, int(task.get("finished_at", time.time()) - task.get("started_at", time.time()))
                 )
+                if task["action"] == "train" and task["state"] == "running":
+                    checkpoint = task.get("_checkpoint")
+                    result["can_keep"] = checkpoint is not None and checkpoint.is_file()
             bulk = self.tasks.get("live-all")
             if bulk:
                 result["live_all"] = {key: bulk[key] for key in ("id", "state", "current", "total", "error")}
@@ -122,14 +125,20 @@ class ParkLab:
         return path.read_bytes() if path and path.exists() else b"No job log yet."
 
     def _finish_cancel(self, task, app):
-        try:
-            self.library.discard_training_run(app, task["model_id"], task["_checkpoint"])
-        except Exception as error:
-            task.update(state="failed", error=f"Training stopped, but its unfinished model files could not be discarded: {error}",
-                        finished_at=time.time(), discarded=False)
-            raise
-        message = "Training stopped. The unfinished model was discarded; the previously selected model is unchanged."
-        task.update(state="cancelled", error="", discarded=True, finished_at=time.time())
+        keep_model = task.get("stop_mode") == "keep"
+        if keep_model:
+            if task["_checkpoint"].with_suffix(".latest.pt").is_file():
+                task["model_id"] = task["model_id"].removesuffix("-best") + "-latest"
+            message = "Training stopped. The saved checkpoints are available in the model library."
+        else:
+            try:
+                self.library.discard_training_run(app, task["model_id"], task["_checkpoint"])
+            except Exception as error:
+                task.update(state="failed", error=f"Training stopped, but its unfinished model files could not be discarded: {error}",
+                            finished_at=time.time(), discarded=False)
+                raise
+            message = "Training stopped. The unfinished model was discarded; the previously selected model is unchanged."
+        task.update(state="cancelled", error="", message=message, discarded=not keep_model, finished_at=time.time())
         task["log"].append(message)
         task["_log_path"].parent.mkdir(parents=True, exist_ok=True)
         with task["_log_path"].open("a", encoding="utf-8") as log:
@@ -144,20 +153,28 @@ class ParkLab:
                 if process.poll() is None:
                     raise
 
-    def cancel_training(self, app, job_id):
+    def cancel_training(self, app, job_id, *, keep_model=False):
+        if not isinstance(keep_model, bool):
+            raise ValueError("Choose whether to keep the saved model")
         with self.lock:
             task = self.tasks.get(app.park.slug)
             if not task or not isinstance(job_id, str) or task["id"] != job_id:
                 raise ValueError("This training job is no longer current. Refresh the job status.")
             if task["action"] != "train" or task["state"] not in ("queued", "running", "cancelling"):
-                raise ValueError("Only queued or running training can be stopped and discarded")
-            task["_cancel"].set()
-            task["state"] = "cancelling"
+                raise ValueError("Only queued or running training can be stopped")
+            if task["state"] != "cancelling":
+                if keep_model and (task["state"] != "running" or not task["_checkpoint"].is_file()):
+                    raise ValueError("Wait for the first checkpoint to be saved before stopping and keeping the model")
+                task["stop_mode"] = "keep" if keep_model else "discard"
+                task["message"] = ("Stopping training and keeping its saved checkpoints." if keep_model
+                                   else "Stopping training and discarding its unfinished model.")
+                task["_cancel"].set()
+                task["state"] = "cancelling"
             if task["future"].cancel():
                 self._finish_cancel(task, app)
             else:
                 self._stop_process(task.get("_process"))
-            return {"state": task["state"], "message": "Stopping training and discarding its unfinished model."}
+            return {"state": task["state"], "message": task["message"]}
 
     def refresh_all_live(self):
         with self.lock:
@@ -182,7 +199,7 @@ class ParkLab:
             raise ValueError("Choose a supported data or model action")
         app = self.app(park.slug)
         if action == "cancel":
-            return self.cancel_training(app, payload.get("job_id"))
+            return self.cancel_training(app, payload.get("job_id"), keep_model=payload.get("keep_model", False))
         with self.lock:
             old = self.tasks.get(park.slug)
             if old and old["state"] in ("queued", "running", "cancelling"):

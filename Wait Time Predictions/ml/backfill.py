@@ -13,7 +13,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ml import config
-from ml.parks import get_park, settings_for, PARKS
+from ml.parks import get_park, settings_for, PARKS, correct_schedule
 from ml.attractions import is_excluded
 from ml.history_api import request_json
 from time import monotonic
@@ -223,7 +223,7 @@ def backfill(key, dataset_path, raw_dir, since=None, until=None, *, park="disney
             schedule = request_json(PARK_PATH + f"/schedule/{month}", key)
             if schedule.get("id") != PARK_ID:
                 raise ValueError("Schedule response belongs to a different park")
-            dataset["schedules"][month] = schedule["schedule"]
+            dataset["schedules"][month] = correct_schedule(PARK_ID, schedule["schedule"])
             refreshed_months.add(month)
         ticks, closing = expected_ticks(day, dataset["schedules"][month], PARK_TIMEZONE)
         if not ticks:

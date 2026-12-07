@@ -248,13 +248,21 @@ test("stop and discard is available only for unfinished training and disables wh
     ui.renderStopTraining({id: "job-a", action: "train", state});
     assert.equal(ui.get("stop-training").hidden, false);
     assert.equal(ui.get("stop-training").disabled, false);
+    assert.equal(ui.get("stop-keep-training").disabled, true);
     assert.equal(ui.state.jobId, "job-a");
   }
+  ui.renderStopTraining({id: "job-a", action: "train", state: "running", can_keep: true});
+  assert.equal(ui.get("stop-keep-training").hidden, false);
+  assert.equal(ui.get("stop-keep-training").disabled, false);
   ui.renderStopTraining({id: "job-a", action: "train", state: "cancelling"});
   assert.equal(ui.get("stop-training").disabled, true);
   assert.match(ui.get("stop-training").textContent, /Stopping/);
+  ui.renderStopTraining({id: "job-a", action: "train", state: "cancelling", stop_mode: "keep"});
+  assert.equal(ui.get("stop-keep-training").disabled, true);
+  assert.match(ui.get("stop-keep-training").textContent, /Stopping & keeping/);
   for (const [action, state] of [["test", "running"], ["train", "complete"], ["train", "cancelled"]]) {
     ui.renderStopTraining({id: "job-a", action, state});
     assert.equal(ui.get("stop-training").hidden, true);
+    assert.equal(ui.get("stop-keep-training").hidden, true);
   }
 });
