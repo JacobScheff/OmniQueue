@@ -17,7 +17,7 @@ from google.api_core.exceptions import GoogleAPIError
 
 from api.collect import fetch_park_data
 from ml.attractions import modeling_day
-from ml.data import MISSING, OVERFLOW, TICK_SECONDS, collect_day, expected_ticks, interpolate_day
+from ml.data import MISSING, OVERFLOW, TICK_SECONDS, collect_day, expected_ticks, interpolate_forecast_day
 from ml.forecast_store import digest, encode
 from ml.parks import PARKS, settings_for
 from ml.visualize import observed_ride
@@ -38,11 +38,11 @@ def snapshot_bounds(ticks):
 
 
 def legal_starts(day, ride_ids):
-    day = interpolate_day(modeling_day(day, set(ride_ids)))
+    day = interpolate_forecast_day(modeling_day(day, set(ride_ids)))
     # Seasonal attractions can disappear from the collector's current catalog.
     # align_day already supplies UNKNOWN for those model slots, and inference
     # locks UNKNOWN rides. Require an observed modeled ride, not catalog equality.
-    # Missing buckets or partial rows for rides present today still block a start.
+    # Gaps that remain after interpolation still block a start.
     if not day["rides"]:
         return []
     ticks = day.get("expected_timestamps", day["timestamps"])
@@ -64,7 +64,7 @@ def legal_starts(day, ride_ids):
 
 
 def display_day(day, eligible):
-    display = interpolate_day(modeling_day(day, eligible))
+    display = interpolate_forecast_day(modeling_day(day, eligible))
     expected = display.get("expected_timestamps", display["timestamps"])
     timeline = list(range(expected[0], expected[-1] + TICK_SECONDS, TICK_SECONDS)) if expected else []
     if len(timeline) > 576:

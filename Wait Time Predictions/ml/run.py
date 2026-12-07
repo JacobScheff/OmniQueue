@@ -17,7 +17,7 @@ from ml import config
 from ml.attractions import modeling_day, validate_checkpoint_rides
 from ml.data import (
     CLOSED, DOWN, OVERFLOW, PARK_TIMEZONE, REFURBISHMENT, TICK_SECONDS, TOKEN_LABELS, UNKNOWN,
-    WAIT_STEP, align_day, expected_ticks, history_from_json, interpolate_day, load_dataset, time_features, validate_day,
+    WAIT_STEP, align_day, expected_ticks, history_from_json, interpolate_forecast_day, load_dataset, time_features, validate_day,
 )
 from ml.model import build_model, select_device
 from ml.availability import decode_availability, wait_quantiles
@@ -187,7 +187,7 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
         if key not in available:
             raise ValueError(f"Dataset has no cached day for {key}. Run data.py to fetch it.")
         day = available[key]
-    day = interpolate_day(modeling_day(day, {ride["id"] for ride in checkpoint["rides"]}))
+    day = interpolate_forecast_day(modeling_day(day, {ride["id"] for ride in checkpoint["rides"]}))
     count, cutoff = forecast_boundary(day, key, settings.PREDICT_START_TIME, park_timezone,
                                       start_timestamp=start_timestamp)
     timestamps = day["timestamps"][:count]

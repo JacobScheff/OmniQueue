@@ -21,6 +21,7 @@ if __package__ in (None, ""):
 from ml import config
 
 TICK_SECONDS = 300
+MAX_INTERPOLATED_TICKS = 4
 MISSING = -1
 PARK_TIMEZONE = ZoneInfo("America/Los_Angeles")
 WAIT_STEP = 5
@@ -198,6 +199,17 @@ def collect_day(ticks, snapshots, catalog):
     })
 
 
+def _interpolate_token(start, end, offset, span):
+    if MISSING in (start, end):
+        return MISSING
+    if 0 <= start < OVERFLOW and 0 <= end < OVERFLOW:
+        # Tokens are five-minute waits. Round half up to a whole token.
+        weighted = start * (span - offset) + end * offset
+        return (2 * weighted + span) // (2 * span)
+    # Status and overflow tokens are categories.
+    return start if 2 * offset < span else end
+
+
 def interpolate_day(day):
     """Fill up to four missing scheduled ticks using their observed neighbors."""
     timestamps = day.get("timestamps", [])
@@ -208,7 +220,7 @@ def interpolate_day(day):
     # Count earlier repairs too, so repeated refreshes keep the daily limit.
     missing = sorted(tick for tick in expected - set(timestamps) if tick <= timestamps[-1])
     interpolated = dict(day.get("interpolated_ticks", {}))
-    if not missing or len(missing) + len(interpolated) >= 5:
+    if not missing or len(missing) + len(interpolated) > MAX_INTERPOLATED_TICKS:
         return day
     rows = dict(zip(timestamps, day["tokens"]))
     for tick in missing:
@@ -218,25 +230,48 @@ def interpolate_day(day):
         left, right = timestamps[index - 1:index + 1]
         if any(point not in expected for point in range(left, right + TICK_SECONDS, TICK_SECONDS)):
             continue  # Do not bridge a scheduled break.
-        span, offset = right - left, tick - left
-        tokens = []
-        for start, end in zip(rows[left], rows[right]):
-            if MISSING in (start, end):
-                token = MISSING
-            elif 0 <= start < OVERFLOW and 0 <= end < OVERFLOW:
-                # Tokens are five-minute waits. Round half up to a whole token.
-                weighted = start * (span - offset) + end * offset
-                token = (2 * weighted + span) // (2 * span)
-            else:
-                # Status and overflow tokens are categories, not numeric waits.
-                token = start if 2 * offset < span else end
-            tokens.append(token)
-        rows[tick] = tokens
+        rows[tick] = [_interpolate_token(start, end, tick - left, right - left)
+                      for start, end in zip(rows[left], rows[right])]
         interpolated[str(tick)] = [left, right]
     if len(rows) == len(timestamps):
         return day
     ordered = sorted(rows)
     return {**day, "timestamps": ordered, "tokens": [rows[tick] for tick in ordered],
+            "interpolated_ticks": interpolated}
+
+
+def interpolate_forecast_day(day):
+    """Also repair short gaps in individual rides for display and inference."""
+    day = interpolate_day(day)
+    timestamps = day["timestamps"]
+    if not any(MISSING in row for row in day["tokens"]) or any(
+            right <= left for left, right in zip(timestamps, timestamps[1:])):
+        return day
+
+    rows = dict(zip(timestamps, day["tokens"]))
+    expected = set(day.get("expected_timestamps", timestamps))
+    interpolated = dict(day.get("interpolated_ticks", {}))
+    observed = [tick for tick in timestamps if tick in expected and str(tick) not in interpolated]
+    repaired = {}
+    for column in range(len(day["rides"])):
+        anchors = [tick for tick in observed if rows[tick][column] != MISSING]
+        for left, right in zip(anchors, anchors[1:]):
+            gap = range(left + TICK_SECONDS, right, TICK_SECONDS)
+            if not 0 < len(gap) <= MAX_INTERPOLATED_TICKS or any(
+                    tick not in rows or tick not in expected for tick in gap):
+                continue
+            for tick in gap:
+                if rows[tick][column] != MISSING:
+                    continue
+                repaired.setdefault(tick, list(rows[tick]))
+                start, end = rows[left][column], rows[right][column]
+                repaired[tick][column] = _interpolate_token(start, end, tick - left, right - left)
+                # A replay must wait until every endpoint used in this row is observed.
+                earlier, later = interpolated.get(str(tick), (left, right))
+                interpolated[str(tick)] = [min(earlier, left), max(later, right)]
+    if not repaired:
+        return day
+    return {**day, "tokens": [repaired.get(tick, rows[tick]) for tick in timestamps],
             "interpolated_ticks": interpolated}
 
 

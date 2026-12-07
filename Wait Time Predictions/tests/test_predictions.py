@@ -432,6 +432,13 @@ class ModelTests(unittest.TestCase):
             broken = {**day, "tokens": [row[:] for row in day["tokens"]]}
             broken["tokens"][1][0] = MISSING
             cache(broken)
+            with redirect_stdout(io.StringIO()):
+                repaired = predict(settings, target_time="09:00")
+            self.assertEqual(repaired["as_of"], result["as_of"])
+            self.assertEqual(repaired["snapshots"], result["snapshots"])
+
+            broken["tokens"][0][0] = MISSING
+            cache(broken)
             with patch.object(WaitPredictor, "forecast") as forecast, redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(ValueError, "Attractions missing"):
                     predict(settings, target_time="09:00")

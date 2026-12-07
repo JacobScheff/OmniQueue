@@ -9,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from ml.data import MISSING
+from ml.data import MISSING, validate_day
 from ml.forecast_admin import publish_model
-from ml.forecast_service import ForecastBusy, ForecastService, legal_starts
+from ml.forecast_service import ForecastBusy, ForecastService, display_day, legal_starts
 from ml.forecast_store import CHECKPOINT_CHUNK_SIZE, ForecastStore, digest, published_models
 from ml.parks import PARKS, get_park
 
@@ -117,9 +117,52 @@ class ForecastServiceTests(unittest.TestCase):
         self.assertEqual(starts, [600, 900, 1200])
         now = datetime.fromtimestamp(950, timezone.utc)
         self.assertEqual(ForecastService.default_start(day, starts, True, now), 1200)
-        # An actual collection gap or partial row must still block later starts.
-        day["tokens"][1] = [MISSING]
-        self.assertEqual(legal_starts(day, ["coaster", "retired-halloween-maze"]), [600])
+        # An unbounded gap must still block later starts.
+        day["tokens"][-1] = [MISSING]
+        self.assertEqual(legal_starts(day, ["coaster", "retired-halloween-maze"]), [600, 900])
+
+    def test_forecast_resumes_after_four_partial_snapshots_and_one_repaired_bucket(self):
+        rides = [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}]
+        ride_ids = {"a", "b"}
+        day = {"rides": rides, "timestamps": [300, 900, 1200, 1500, 1800, 2100, 2400],
+               "expected_timestamps": list(range(300, 3000, 300)), "closing_at": 3000,
+               "tokens": [[1, 4], [1, 4], [MISSING, 5], [MISSING, 6],
+                          [MISSING, 7], [MISSING, 8], [6, 9]]}
+
+        starts = legal_starts(day, ride_ids)
+        self.assertEqual(starts, [600, 1200, 2700])
+        now = datetime.fromtimestamp(2450, timezone.utc)
+        self.assertEqual(ForecastService.default_start(day, starts, True, now), 2700)
+        display = display_day(day, ride_ids)
+        rows = {frame["timestamp"]: frame for frame in display["snapshots"]}
+        for tick, minute_a, minute_b in [(1200, 10, 25), (1500, 15, 30), (1800, 20, 35), (2100, 25, 40)]:
+            self.assertEqual(rows[tick]["source"], "interpolated")
+            self.assertEqual([ride["wait"] for ride in rows[tick]["rides"]], [minute_a, minute_b])
+        self.assertEqual(display["latest_observation"], 2400)
+        self.assertEqual(day["tokens"][2], [MISSING, 5])
+
+    def test_partial_interpolation_requires_each_observed_endpoint_before_the_forecast(self):
+        from ml.data import interpolate_forecast_day
+
+        day = {"rides": [{"id": "a"}, {"id": "b"}], "timestamps": [300, 600, 900, 1200],
+               "expected_timestamps": [300, 600, 900, 1200, 1500],
+               "tokens": [[1, 2], [MISSING, MISSING], [3, MISSING], [5, 8]]}
+        repaired = interpolate_forecast_day(day)
+        self.assertEqual(repaired["tokens"][1:3], [[2, 4], [3, 6]])
+        with self.assertRaisesRegex(ValueError, "Missing 2"):
+            validate_day(repaired, before=1200)
+        validate_day(repaired, before=1500)
+        self.assertEqual(legal_starts(day, {"a", "b"}), [600, 1500])
+
+    def test_partial_interpolation_leaves_long_gaps_and_operating_breaks_missing(self):
+        for timestamps, tokens in (
+            (list(range(300, 2400, 300)), [[1]] + [[MISSING]] * 5 + [[7]]),
+            ([300, 600, 1200], [[1], [MISSING], [4]]),
+        ):
+            with self.subTest(timestamps=timestamps):
+                day = {"rides": [{"id": "a"}], "timestamps": timestamps,
+                       "expected_timestamps": timestamps + [timestamps[-1] + 300], "tokens": tokens}
+                self.assertEqual(legal_starts(day, {"a"}), [600])
 
     def test_public_day_rejects_mixed_source_even_if_indexed(self):
         store = Mock()
