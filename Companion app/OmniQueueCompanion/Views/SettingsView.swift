@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Binding var appearance: AppAppearance
+    @Binding var showExtraAttractions: Bool
     let planner: AppSession?
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClearData = false
@@ -16,6 +17,9 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                }
+                Section("Map") {
+                    Toggle("Show extra attractions", isOn: $showExtraAttractions)
                 }
                 if let planner {
                     Section {

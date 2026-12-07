@@ -9,9 +9,13 @@ private struct MapAttributionPadding {
     let horizontal: CGFloat
     let vertical: CGFloat
 
-    init(crop: UIEdgeInsets = .zero, bottomInset: CGFloat, height: CGFloat) {
-        horizontal = max(crop.left, crop.right, bottomInset > 0 ? 6 : 0)
-        vertical = min(max(crop.bottom, bottomInset - 14), height / 2)
+    init(crop: UIEdgeInsets = .zero, bottomInset: CGFloat, size: CGSize) {
+        // Keep a usable MapKit viewport even when the preview is partially scrolled away.
+        let minimumViewport: CGFloat = 44
+        horizontal = min(max(crop.left, crop.right, bottomInset > 0 ? 6 : 0),
+                         max(0, (size.width - minimumViewport) / 2))
+        vertical = min(max(crop.bottom, bottomInset - 14),
+                       max(0, (size.height - minimumViewport) / 2))
     }
 
     func footer(in screen: CGRect) -> CGRect {
@@ -223,10 +227,11 @@ struct ForecastsView: View {
     }
 
     @AppStorage("omniqueue.forecast.park") private var focusedParkID = "disneyland"
+    @AppStorage("omniqueue.forecast.showExtraAttractions") private var showExtraAttractions = false
     @State private var store = ForecastMapStore()
     @State private var location = ForecastMapLocation()
     @State private var centerWhenLocated = false
-    @State private var mapCamera: MapCameraPosition = .automatic
+    @State private var mapCamera: MapCameraPosition?
     @State private var previewMapFrame: CGRect = .zero
     @State private var scrollFrame: CGRect = .zero
     @State private var mapSurfaceFrame: CGRect = .zero
@@ -425,7 +430,7 @@ struct ForecastsView: View {
                     } description: {
                         Text(error)
                     } actions: {
-                        Button("Try Again") { Task { await initialize() } }.buttonStyle(.bordered)
+                        Button("Try Again") { Task { await store.loadParks() } }.buttonStyle(.bordered)
                     }
                 } else {
                     ProgressView("Loading parks")
@@ -437,7 +442,8 @@ struct ForecastsView: View {
                 ToolbarItem(placement: .topBarTrailing) { mapOptions }
             }
             .sheet(isPresented: $showsSettings) {
-                SettingsView(appearance: $appearance, planner: focus.flatMap { planner(for: $0) })
+                SettingsView(appearance: $appearance, showExtraAttractions: $showExtraAttractions,
+                             planner: focus.flatMap { planner(for: $0) })
                     .preferredColorScheme(appearance.colorScheme ?? colorScheme)
             }
             .sheet(item: $routeEditorSelection) { routeEditor($0) }
@@ -453,17 +459,7 @@ struct ForecastsView: View {
         .overlay {
             if let focus { parkMap(focus) }
         }
-        .background {
-            Color.clear
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
-                    guard !frame.isEmpty else { return }
-                    let resized = frame.size != mapSurfaceSize
-                    mapSurfaceFrame = frame
-                    if resized { fitRouteUnlessPanned() }
-                }
-                .ignoresSafeArea()
-        }
-        .task { await initialize() }
+        .task { await store.loadParks() }
         .onChange(of: mapRoute?.routeNodes) { _, nodes in
             if nodes != nil { fitRouteUnlessPanned() }
         }
@@ -593,7 +589,7 @@ struct ForecastsView: View {
                 let screen = CGRect(origin: .zero, size: surface.size)
                 let card = previewMapFrame.offsetBy(dx: -origin.x, dy: -origin.y)
                 let page = scrollFrame.offsetBy(dx: -origin.x, dy: -origin.y)
-                if !card.isEmpty, !screen.isEmpty, !page.isEmpty, mapSurfaceSize.width > 0, mapSurfaceSize.height > 0 {
+                if !card.isEmpty, !screen.isEmpty, !page.isEmpty, let position = Binding($mapCamera) {
                     let frame = mapExpanded ? screen : card
                     let visible = frame.intersection(mapExpanded ? screen : page)
                     let bounds = visible.isNull ? CGRect(origin: frame.origin, size: .zero) : visible
@@ -609,11 +605,12 @@ struct ForecastsView: View {
                         : card.maxY - 24
                     let popupWidth = min(max(0, frame.width - 24), mapExpanded ? 350 : 290)
                     let previewPadding = MapAttributionPadding(crop: mapCrop(of: card, in: screen),
-                                                               bottomInset: safeArea.bottom, height: screen.height)
-                    let expandedPadding = MapAttributionPadding(bottomInset: safeArea.bottom, height: screen.height)
+                                                               bottomInset: safeArea.bottom, size: screen.size)
+                    let expandedPadding = MapAttributionPadding(bottomInset: safeArea.bottom, size: screen.size)
 
                     ForecastMapSurface(
-                        content: mapSurface(park, attribution: mapExpanded ? expandedPadding : previewPadding),
+                        content: mapSurface(park, position: position, size: screen.size,
+                                            attribution: mapExpanded ? expandedPadding : previewPadding),
                         leadingControls: mapLeadingControls(park),
                         trailingControls: mapResizeButton,
                         parkPicker: mapParkPicker,
@@ -631,6 +628,7 @@ struct ForecastsView: View {
                                          previewFooter: previewPadding.footer(in: screen),
                                          expandedFooter: expandedPadding.footer(in: screen),
                                          popupAnchor: CGPoint(x: frame.midX, y: popupBottom)),
+                        size: screen.size,
                         dockHeight: expandedDockHeight,
                         popupSize: inspection == nil ? .zero : CGSize(width: popupWidth, height: forecastPopupHeight),
                         expanded: mapExpanded, duration: duration
@@ -638,6 +636,16 @@ struct ForecastsView: View {
                     .frame(width: screen.width, height: screen.height)
                     .contentShape(window)
                 }
+            }
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
+                guard !frame.isEmpty else { return }
+                let resized = frame.size != mapSurfaceSize
+                mapSurfaceFrame = frame
+                // Seed the camera before mounting MapKit and projecting its first badges.
+                if mapCamera == nil {
+                    mapCamera = .camera(defaultCamera(park, initialSurfaceHeight: frame.height))
+                }
+                if resized { fitRouteUnlessPanned() }
             }
             .ignoresSafeArea()
         }
@@ -650,21 +658,23 @@ struct ForecastsView: View {
                             bottom: surface.maxY - visible.maxY, right: surface.maxX - visible.maxX)
     }
 
-    private func mapSurface(_ park: ForecastPark, attribution: MapAttributionPadding) -> some View {
+    private func mapSurface(_ park: ForecastPark, position: Binding<MapCameraPosition>, size: CGSize,
+                            attribution: MapAttributionPadding) -> some View {
         let inspection = forecastRide
         let dismissPlanning = mapExpanded && showsMapPlanningMenu
         let pins = (showsParkSummaries ? store.parks : visibleParks).map { item in
             let data = store.data[item.id]
-            return ParkPins(park: item, snapshot: waitSnapshot(data), rides: data?.rides ?? [])
+            return ParkPins(park: item, snapshot: waitSnapshot(data),
+                            rides: data?.mapRides(showExtraAttractions: showExtraAttractions) ?? [])
         }
         return MapReader { proxy in
-            let badges = clusterParkBadges(mapBadges(pins, itinerary: mapRoute), proxy: proxy)
-                .filter { !$0.isParkLabel || isVisibleParkLabel($0, proxy: proxy) }
-            mapTiles(park, pins: pins, badges: badges, proxy: proxy)
+            let badges = clusterParkBadges(mapBadges(pins, itinerary: mapRoute), proxy: proxy, height: size.height)
+                .filter { !$0.isParkLabel || isVisibleParkLabel($0, proxy: proxy, size: size) }
+            mapTiles(park, pins: pins, badges: badges, proxy: proxy, position: position)
                 // Position the native attribution with balanced insets to hold MapKit's projection at screen center.
                 .safeAreaPadding(.horizontal, attribution.horizontal)
                 .safeAreaPadding(.vertical, attribution.vertical)
-                .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
+                .frame(width: size.width, height: size.height)
                 .background {
                     ForecastMapGestureObserver(onTap: inspection != nil || dismissPlanning ? {
                         if dismissPlanning { setMapPlanningMenu(false) }
@@ -672,7 +682,7 @@ struct ForecastsView: View {
                     } : nil, onMovement: dismissPlanning ? { setMapPlanningMenu(false) } : nil)
                 }
         }
-        .frame(width: mapSurfaceSize.width, height: mapSurfaceSize.height)
+        .frame(width: size.width, height: size.height)
     }
 
     private func mapLeadingControls(_ park: ForecastPark) -> some View {
@@ -863,10 +873,8 @@ struct ForecastsView: View {
             }
         }
         for group in pins {
-            if showsParkSummaries || (group.rides.isEmpty && group.park.entityID != routePark) {
-                badges.append(MapBadge(id: "park/\(group.id)", title: group.park.name,
-                                       coordinate: coordinate(group.park), content: .park(group)))
-            } else if let snapshot = group.snapshot {
+            let badgeCount = badges.count
+            if !showsParkSummaries, let snapshot = group.snapshot {
                 for ride in group.rides {
                     guard group.park.entityID != routePark || !scheduled.contains(ride.id),
                           let point = ride.coordinate, let reading = snapshot.readings[ride.id], reading.isComparable else { continue }
@@ -875,11 +883,15 @@ struct ForecastsView: View {
                                            content: .ride(group.park, ride, reading, snapshot.source)))
                 }
             }
+            if showsParkSummaries || (badges.count == badgeCount && group.park.entityID != routePark) {
+                badges.append(MapBadge(id: "park/\(group.id)", title: group.park.name,
+                                       coordinate: coordinate(group.park), content: .park(group)))
+            }
         }
         return badges
     }
 
-    private func clusterParkBadges(_ badges: [MapBadge], proxy: MapProxy) -> [MapBadge] {
+    private func clusterParkBadges(_ badges: [MapBadge], proxy: MapProxy, height: CGFloat) -> [MapBadge] {
         // Keep individual park names throughout city and metro-area views.
         let individualParkDistance: CLLocationDistance = 250_000
         guard showsParkSummaries, let distance = lastCamera?.distance, distance > individualParkDistance else { return badges }
@@ -895,7 +907,7 @@ struct ForecastsView: View {
             parks[badge.id] = group.park
         }
         // Gradually tighten the label spacing allowance beyond the metro view.
-        let maximumOffset = max(5, 12_000 * mapSurfaceSize.height / (distance - individualParkDistance))
+        let maximumOffset = max(5, 12_000 * height / (distance - individualParkDistance))
         let clusters = MapLabelLayout.crowdedParks(items, maximumOffset: maximumOffset) { a, b in
             guard let first = parks[a], let second = parks[b] else { return false }
             return MKMapPoint(coordinate(first)).distance(to: MKMapPoint(coordinate(second))) < 100_000
@@ -913,9 +925,13 @@ struct ForecastsView: View {
         return result
     }
 
-    private func isVisibleParkLabel(_ badge: MapBadge, proxy: MapProxy) -> Bool {
-        let visible = CGRect(origin: .zero, size: mapSurfaceSize).insetBy(dx: -160, dy: -100)
-        guard let point = proxy.convert(badge.coordinate, to: .local), visible.contains(point) else { return false }
+    private func isVisibleParkLabel(_ badge: MapBadge, proxy: MapProxy, size: CGSize) -> Bool {
+        // MapKit can place the annotation once its projection becomes available.
+        guard let point = proxy.convert(badge.coordinate, to: .local), point.x.isFinite, point.y.isFinite else {
+            return true
+        }
+        let visible = CGRect(origin: .zero, size: size).insetBy(dx: -160, dy: -100)
+        guard visible.contains(point) else { return false }
         guard let camera = lastCamera, camera.distance > 1_000_000 else { return true }
         // A coordinate on the back of the globe can project onto the visible hemisphere.
         guard let surface = proxy.convert(point, from: .local) else { return false }
@@ -969,13 +985,14 @@ struct ForecastsView: View {
         if size.width > 0, size.height > 0, badgeSizes[id] != size { badgeSizes[id] = size }
     }
 
-    private func mapTiles(_ park: ForecastPark, pins: [ParkPins], badges: [MapBadge], proxy: MapProxy) -> some View {
+    private func mapTiles(_ park: ForecastPark, pins: [ParkPins], badges: [MapBadge], proxy: MapProxy,
+                          position: Binding<MapCameraPosition>) -> some View {
         let itinerary = mapRoute
         let selectedSlot = highlightedRouteSlot
         let layout = badgeLayout(badges, proxy: proxy)
         let titleIDs = routeTitleIDs(itinerary?.pins ?? [], selectedSlot: selectedSlot, badgeFrames: layout.frames)
         let parkSnapshot = pins.first { $0.park.id == park.id }?.snapshot
-        return Map(position: $mapCamera, interactionModes: .all) {
+        return Map(position: position, interactionModes: .all) {
             if let itinerary {
                 ForEach(itinerary.legs) { leg in
                     MapPolygon(leg.footprint)
@@ -1039,7 +1056,7 @@ struct ForecastsView: View {
         }
         .mapControls { }
         .mapStyle(aerial ? .imagery(elevation: .realistic) : .standard(elevation: .flat))
-        .onChange(of: mapCamera.positionedByUser) { _, positionedByUser in
+        .onChange(of: position.wrappedValue.positionedByUser) { _, positionedByUser in
             if positionedByUser { cameraFlight = nil }
         }
         .onMapCameraChange(frequency: .continuous) { context in
@@ -1050,7 +1067,7 @@ struct ForecastsView: View {
             }
         }
         .onMapCameraChange(frequency: .onEnd) { context in
-            cameraChanged(context, positionedByUser: mapCamera.positionedByUser)
+            cameraChanged(context, positionedByUser: position.wrappedValue.positionedByUser)
         }
         .accessibilityLabel("Park wait map")
         .accessibilityAction(named: mapExpanded ? "Close full-screen map" : "Expand map", toggleMapSize)
@@ -1111,7 +1128,7 @@ struct ForecastsView: View {
     }
 
     private func fitRouteUnlessPanned() {
-        guard !mapCamera.positionedByUser,
+        guard mapCamera?.positionedByUser != true,
               !routeStops.contains(where: { RouteStopSelection($0) == selectedRouteStop }) else { return }
         fitRoute()
     }
@@ -1708,11 +1725,6 @@ struct ForecastsView: View {
         }
     }
 
-    private func initialize() async {
-        await store.loadParks()
-        if lastCamera == nil, let focus { jump(to: focus, animated: false) }
-    }
-
     private func refresh() async {
         guard !refreshing else { return }
         refreshing = true
@@ -1843,8 +1855,9 @@ struct ForecastsView: View {
         }
     }
 
-    private func defaultCamera(_ park: ForecastPark) -> MapCamera {
-        let scale = mapExpanded ? 1 : max(1, mapSurfaceSize.height / previewMapHeight)
+    private func defaultCamera(_ park: ForecastPark, initialSurfaceHeight: CGFloat? = nil) -> MapCamera {
+        let height = initialSurfaceHeight ?? (mapExpanded ? previewMapHeight : mapSurfaceSize.height)
+        let scale = max(1, height / previewMapHeight)
         return MapCamera(centerCoordinate: coordinate(park), distance: 1_650 * scale, heading: 0, pitch: aerial ? 26 : 0)
     }
 
@@ -2029,6 +2042,7 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
     let dock: Dock
     let popup: Popup
     let placement: Placement
+    let size: CGSize
     let dockHeight: CGFloat
     let popupSize: CGSize
     let expanded: Bool
@@ -2055,6 +2069,8 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
         private let pickerClip = PickerClipView()
         private let dockClip = DockClipView()
         private let popupContainer = ForecastPopupContainer()
+        private let initialSize: CGSize
+        private var laidOutSize: CGSize = .zero
         private var placement: Placement
         private var expanded: Bool
 
@@ -2066,6 +2082,7 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             dockHost = UIHostingController(rootView: surface.dock)
             popupHost = UIHostingController(rootView: surface.popup)
             placement = surface.placement
+            initialSize = surface.size
             expanded = surface.expanded
             super.init(nibName: nil, bundle: nil)
         }
@@ -2078,6 +2095,8 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
             clipView.clipsToBounds = true
             clipView.layer.cornerCurve = .continuous
             view.addSubview(clipView)
+            // Give the native map its full bounds before the hosting view first lays out.
+            host.view.frame = CGRect(origin: .zero, size: initialSize)
             attach(host, to: clipView)
             clipView.mapHost = host.view
             attributionOverlay.isUserInteractionEnabled = false
@@ -2098,11 +2117,13 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
-            guard host.view.bounds.size != view.bounds.size else { return }
+            let size = view.bounds.size
+            guard !view.bounds.isEmpty, size != laidOutSize else { return }
+            laidOutSize = size
             UIView.performWithoutAnimation {
-                host.view.bounds.size = view.bounds.size
-                dockHost.view.bounds.size = view.bounds.size
-                popupContainer.bounds.size = view.bounds.size
+                host.view.bounds.size = size
+                dockHost.view.bounds.size = size
+                popupContainer.bounds.size = size
                 popupHost.view.bounds.size = popupContainer.bounds.size
                 popupHost.view.layer.position = popupContainer.bottomCenter
                 sizeToolbar()
@@ -2188,6 +2209,8 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
 
         private func snapshotAttribution(expanding: Bool, placement: Placement) -> (fading: UIView?, fixed: UIView?)? {
             guard host.viewIfLoaded?.window != nil else { return nil }
+            view.layoutIfNeeded()
+            host.view.layoutIfNeeded()
             let previewFooter = expanding ? self.placement.previewFooter.intersection(self.placement.clipFrame)
                 : placement.previewFooter
             let expandedFooter = self.placement.expandedFooter
@@ -2208,6 +2231,7 @@ private struct ForecastMapSurface<Content: View, Leading: View, Trailing: View, 
         }
 
         private func snapshotFooter(_ frame: CGRect) -> UIView? {
+            let frame = frame.intersection(host.view.bounds)
             guard !frame.isEmpty, let snapshot = host.view.resizableSnapshotView(
                 from: frame, afterScreenUpdates: false, withCapInsets: .zero
             ) else { return nil }

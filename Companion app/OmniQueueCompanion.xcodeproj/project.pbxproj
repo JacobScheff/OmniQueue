@@ -435,7 +435,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.3;
+				MARKETING_VERSION = 2.4;
 				OMNIQUEUE_FORECAST_URL = "https://omniqueue-forecasts.onrender.com";
 				PRODUCT_BUNDLE_IDENTIFIER = app.omniqueue;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -470,7 +470,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.3;
+				MARKETING_VERSION = 2.4;
 				OMNIQUEUE_FORECAST_URL = "https://omniqueue-forecasts.onrender.com";
 				PRODUCT_BUNDLE_IDENTIFIER = app.omniqueue;
 				PRODUCT_NAME = "$(TARGET_NAME)";

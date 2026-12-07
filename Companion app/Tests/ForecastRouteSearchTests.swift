@@ -12,6 +12,7 @@ struct ForecastRouteSearchTests {
         try boundedSearchIsRepeatable()
         try loadsForecastProbabilityFromService()
         queueEntryUsesOneForecastSnapshot()
+        hidesExtraMapAttractionsAcrossWaitSources()
         displaysSplitAndOvernightOperatingHours()
         keepsRouteWidthInGroundMeters()
         try followsOriginalWalkwayVertices()
@@ -70,6 +71,22 @@ struct ForecastRouteSearchTests {
         precondition(atEntry?.source == .forecast && atEntry?.readings["first"]?.wait == .minutes(15))
         precondition(atEntry?.readings["second"]?.wait == .minutes(25))
         precondition(data.rideReading("first", at: 300, now: 300, preferForecast: true)?.reading.wait == .minutes(15))
+    }
+
+    private static func hidesExtraMapAttractionsAcrossWaitSources() {
+        let maze = ForecastRide(id: "2ba75ef8-1256-44ed-b1ab-206adf2b9ec5", name: "Room 13", coordinate: nil)
+        let scareZone = ForecastRide(id: "scare-zone", name: "Scare-Zone: The Fog", coordinate: nil)
+        let mansion = ForecastRide(id: "mansion", name: "Haunted Mansion Holiday", coordinate: nil)
+        let gallery = ForecastRide(id: "37858b2a-9c11-4ac6-9f8d-db7fa9088703", name: "The Disney Gallery", coordinate: nil)
+        let day = ForecastDay(date: "1970-01-01", state: "recorded", timeline: [], scheduled: [], snapshots: [],
+                              latestObservation: nil, defaultStart: nil, modelAvailable: false, rides: [maze, mansion])
+        let live = ForecastLiveWaits(rides: [gallery, mansion, scareZone], readings: [:], fetchedAt: Date())
+
+        var data = ForecastMapData()
+        data.updateDay(day, etag: nil)
+        data.updateLive(live)
+        precondition(data.mapRides(showExtraAttractions: false) == [mansion])
+        precondition(data.mapRides(showExtraAttractions: true) == data.rides && data.rides.count == 4)
     }
 
     private static func preservesEveryTiedOrder() throws {
