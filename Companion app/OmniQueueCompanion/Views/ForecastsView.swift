@@ -251,7 +251,9 @@ struct ForecastsView: View {
     @State private var viewport: MKCoordinateRegion?
     private let parkSummaryDistance: CLLocationDistance = 22_000
     private let initialParkBadgeSize = CGSize(width: 140, height: 46)
-    @State private var showsParkSummaries = false
+    private var showsParkSummaries: Bool {
+        (lastCamera?.distance ?? mapCamera?.camera?.distance ?? 0) > parkSummaryDistance
+    }
     @State private var revealedParks: (ids: Set<String>, maximumDistance: CLLocationDistance)?
     @State private var mapExpanded = false
     @State private var showsMapPlanningMenu = false
@@ -396,6 +398,14 @@ struct ForecastsView: View {
 
     var body: some View {
         let search = routeSearchKey
+        // Read live wait state here so the map's separate hosting controller receives updated pins.
+        let showOverview = showsParkSummaries
+        let pins = (showOverview ? store.parks : visibleParks).map { park in
+            let data = store.data[park.id]
+            return ParkPins(park: park, snapshot: waitSnapshot(data),
+                            rides: data?.mapRides(showExtraAttractions: showExtraAttractions) ?? [])
+        }
+        let badges = mapBadges(pins, itinerary: mapRoute, showOverview: showOverview)
         NavigationStack {
             Group {
                 if let focus {
@@ -457,7 +467,9 @@ struct ForecastsView: View {
         .accessibilityHidden(mapExpanded)
         .allowsHitTesting(!mapExpanded)
         .overlay {
-            if let focus { parkMap(focus) }
+            if let focus {
+                parkMap(focus, badges: badges, snapshot: pins.first { $0.id == focus.id }?.snapshot)
+            }
         }
         .task { await store.loadParks() }
         .onChange(of: mapRoute?.routeNodes) { _, nodes in
@@ -581,7 +593,7 @@ struct ForecastsView: View {
         .accessibilityIdentifier("map-park-picker")
     }
 
-    private func parkMap(_ park: ForecastPark) -> some View {
+    private func parkMap(_ park: ForecastPark, badges: [MapBadge], snapshot: WaitSnapshot?) -> some View {
         GeometryReader { viewport in
             let safeArea = viewport.safeAreaInsets
             GeometryReader { surface in
@@ -609,7 +621,7 @@ struct ForecastsView: View {
                     let expandedPadding = MapAttributionPadding(bottomInset: safeArea.bottom, size: screen.size)
 
                     ForecastMapSurface(
-                        content: mapSurface(park, position: position, size: screen.size,
+                        content: mapSurface(park, badges: badges, snapshot: snapshot, position: position, size: screen.size,
                                             attribution: mapExpanded ? expandedPadding : previewPadding),
                         leadingControls: mapLeadingControls(park),
                         trailingControls: mapResizeButton,
@@ -658,19 +670,14 @@ struct ForecastsView: View {
                             bottom: surface.maxY - visible.maxY, right: surface.maxX - visible.maxX)
     }
 
-    private func mapSurface(_ park: ForecastPark, position: Binding<MapCameraPosition>, size: CGSize,
-                            attribution: MapAttributionPadding) -> some View {
+    private func mapSurface(_ park: ForecastPark, badges: [MapBadge], snapshot: WaitSnapshot?,
+                            position: Binding<MapCameraPosition>, size: CGSize, attribution: MapAttributionPadding) -> some View {
         let inspection = forecastRide
         let dismissPlanning = mapExpanded && showsMapPlanningMenu
-        let pins = (showsParkSummaries ? store.parks : visibleParks).map { item in
-            let data = store.data[item.id]
-            return ParkPins(park: item, snapshot: waitSnapshot(data),
-                            rides: data?.mapRides(showExtraAttractions: showExtraAttractions) ?? [])
-        }
         return MapReader { proxy in
-            let badges = clusterParkBadges(mapBadges(pins, itinerary: mapRoute), proxy: proxy, height: size.height)
+            let visibleBadges = clusterParkBadges(badges, proxy: proxy, height: size.height)
                 .filter { !$0.isParkLabel || isVisibleParkLabel($0, proxy: proxy, size: size) }
-            mapTiles(park, pins: pins, badges: badges, proxy: proxy, position: position)
+            mapTiles(park, badges: visibleBadges, snapshot: snapshot, proxy: proxy, position: position)
                 // Position the native attribution with balanced insets to hold MapKit's projection at screen center.
                 .safeAreaPadding(.horizontal, attribution.horizontal)
                 .safeAreaPadding(.vertical, attribution.vertical)
@@ -863,18 +870,23 @@ struct ForecastsView: View {
         mapExpanded.toggle()
     }
 
-    private func mapBadges(_ pins: [ParkPins], itinerary: PlannerMapRoute?) -> [MapBadge] {
+    private func mapBadges(_ pins: [ParkPins], itinerary: PlannerMapRoute?, showOverview: Bool) -> [MapBadge] {
+        if showOverview {
+            return pins.map { group in
+                MapBadge(id: "park/\(group.id)", title: group.park.name,
+                         coordinate: coordinate(group.park), content: .park(group))
+            }
+        }
         var badges: [MapBadge] = []
         let scheduled = Set(itinerary?.stops.compactMap(\.rideID) ?? [])
-        if !showsParkSummaries, let itinerary {
+        if let itinerary {
             for pin in itinerary.pins {
                 badges.append(MapBadge(id: "stop/\(pin.id)", title: pin.stop.label,
                                        coordinate: pin.coordinate, content: .stop(pin.stop)))
             }
         }
         for group in pins {
-            let badgeCount = badges.count
-            if !showsParkSummaries, let snapshot = group.snapshot {
+            if let snapshot = group.snapshot {
                 for ride in group.rides {
                     guard group.park.entityID != routePark || !scheduled.contains(ride.id),
                           let point = ride.coordinate, let reading = snapshot.readings[ride.id], reading.isComparable else { continue }
@@ -882,10 +894,6 @@ struct ForecastsView: View {
                                            coordinate: CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude),
                                            content: .ride(group.park, ride, reading, snapshot.source)))
                 }
-            }
-            if showsParkSummaries || (badges.count == badgeCount && group.park.entityID != routePark) {
-                badges.append(MapBadge(id: "park/\(group.id)", title: group.park.name,
-                                       coordinate: coordinate(group.park), content: .park(group)))
             }
         }
         return badges
@@ -985,13 +993,12 @@ struct ForecastsView: View {
         if size.width > 0, size.height > 0, badgeSizes[id] != size { badgeSizes[id] = size }
     }
 
-    private func mapTiles(_ park: ForecastPark, pins: [ParkPins], badges: [MapBadge], proxy: MapProxy,
-                          position: Binding<MapCameraPosition>) -> some View {
+    private func mapTiles(_ park: ForecastPark, badges: [MapBadge], snapshot: WaitSnapshot?,
+                          proxy: MapProxy, position: Binding<MapCameraPosition>) -> some View {
         let itinerary = mapRoute
         let selectedSlot = highlightedRouteSlot
         let layout = badgeLayout(badges, proxy: proxy)
         let titleIDs = routeTitleIDs(itinerary?.pins ?? [], selectedSlot: selectedSlot, badgeFrames: layout.frames)
-        let parkSnapshot = pins.first { $0.park.id == park.id }?.snapshot
         return Map(position: position, interactionModes: .all) {
             if let itinerary {
                 ForEach(itinerary.legs) { leg in
@@ -1047,7 +1054,7 @@ struct ForecastsView: View {
                     }
                 case .stop(let stop):
                     Annotation(badge.title, coordinate: badge.coordinate, anchor: anchor) {
-                        routeRideMarker(stop, park: park, snapshot: parkSnapshot,
+                        routeRideMarker(stop, park: park, snapshot: snapshot,
                                         isSelected: stop.slot == selectedSlot, badgeID: badge.id)
                     }
                     .annotationTitles(titleIDs.contains(stop.place) ? .visible : .hidden)
@@ -1061,7 +1068,6 @@ struct ForecastsView: View {
         }
         .onMapCameraChange(frequency: .continuous) { context in
             lastCamera = context.camera
-            showsParkSummaries = context.camera.distance > parkSummaryDistance
             if location.authorized, location.mapHeading != context.camera.heading {
                 location.mapHeading = context.camera.heading
             }
@@ -1791,7 +1797,6 @@ struct ForecastsView: View {
         focusedParkID = park.id
         revealedParks = nil
         viewport = nil
-        showsParkSummaries = false
         moveMap(to: defaultCamera(park), animated: animated)
     }
 
