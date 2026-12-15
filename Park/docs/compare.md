@@ -1,5 +1,7 @@
 # Historical RL versus DP comparison
 
+For v4 wait checkpoints the forecast worker uses the park-local clock and the show schedule recorded at opening. The worker reads the schedule from the selected day or its park’s adjacent `event-calendar.json`. Days without a schedule use zero event inputs. Earlier checkpoints keep their six clock and date inputs.
+
 Run from the repository root using a Python environment with Park's NumPy,
 NetworkX and PyTorch dependencies (plus Pygame for visualization):
 

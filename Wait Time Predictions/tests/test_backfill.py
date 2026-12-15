@@ -24,6 +24,7 @@ def state(time, status="OPERATING", wait=10, **extra):
 class BackfillTests(unittest.TestCase):
     def test_api_prefix_is_kept_but_can_never_fill_new_firebase_buckets(self):
         previous = {"history_before": 600, "rides": [{"id": "ride", "name": "Ride"}],
+                    "event_schedule": {"known_at": 0, "events": [{"start": 900, "category": "parade"}]},
                     "timestamps": [0, 300, 600, 900], "tokens": [[1], [2], [50], [50]],
                     "interpolated_ticks": {"300": [0, 600], "900": [600, 1200]}}
         live = {"rides": [{"id": "ride", "name": "Renamed"}], "timestamps": [600, 1200],
@@ -37,6 +38,7 @@ class BackfillTests(unittest.TestCase):
         refreshed = merge_history_prefix(result, later)
         self.assertEqual(refreshed["tokens"], [[1], [2], [3], [5], [4]])
         self.assertEqual(refreshed["history_before"], 600)
+        self.assertEqual(refreshed["event_schedule"], previous["event_schedule"])
         self.assertEqual(refreshed["source"], "firestore_with_history_prefix")
 
     def test_regular_firestore_refresh_is_unchanged_without_an_api_prefix(self):

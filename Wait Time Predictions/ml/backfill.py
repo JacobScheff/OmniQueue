@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -15,6 +16,7 @@ if __package__ in (None, ""):
 from ml import config
 from ml.parks import get_park, settings_for, PARKS, correct_schedule
 from ml.attractions import is_excluded
+from ml.events import V4, archived_shows, load_calendar
 from ml.history_api import request_json
 from time import monotonic
 from ml.data import (
@@ -42,6 +44,7 @@ def reconstruct(ticks, documents, attraction_ids, park="disneyland"):
     not interpolation. Never use a later change to fill an earlier tick.
     """
     rows, names = {}, {}
+    schedule = None
     for document in documents:
         if document.get("id") != PARK_ID or document.get("entityType") != "PARK":
             raise ValueError("History response belongs to a different park")
@@ -51,6 +54,8 @@ def reconstruct(ticks, documents, attraction_ids, park="disneyland"):
         if not day_ticks:
             continue
         entities = document["entities"]
+        if day_ticks[0] == ticks[0]:
+            schedule = archived_shows(entities, ticks[0])
         if len({entity["id"] for entity in entities}) != len(entities):
             raise ValueError("Duplicate entities in history response")
         for entity in entities:
@@ -76,13 +81,61 @@ def reconstruct(ticks, documents, attraction_ids, park="disneyland"):
                     token = ride_token({"status": state.get("status"), "wait": standby.get("waitTime")})
                 rows.setdefault(tick, {})[ride_id] = token
     ride_ids = sorted(names)
-    return {
+    result = {
         "timestamps": sorted(rows), "expected_timestamps": ticks,
         "rides": [{"id": ride_id, "name": names[ride_id]} for ride_id in ride_ids],
         "tokens": [[rows[tick].get(ride_id, MISSING) for ride_id in ride_ids] for tick in sorted(rows)],
         "source": "themeparks.wiki/history", "sampling": "last_state_at_or_before_tick",
         "attribution": "Powered by ThemeParks.wiki",
     }
+    if schedule and schedule["events"]:
+        result["event_schedule"] = schedule
+    return result
+
+
+def cache_opening_shows(dataset_path, raw_dir, park):
+    """Fill missing calendar dates from local daily archives without modifying waits."""
+    park = get_park(park)
+    dataset_path = Path(dataset_path)
+    dataset = load_dataset(dataset_path)
+    if dataset["park_id"] != park.id:
+        raise ValueError("Dataset belongs to a different park")
+    path = dataset_path.with_name("event-calendar.json")
+    days = load_calendar(dataset_path, park.id, V4)
+    added = 0
+    for key, day in dataset["days"].items():
+        if key in days or day.get("event_schedule") or not day["timestamps"]:
+            continue
+        tick = day["timestamps"][0]
+        if datetime.fromtimestamp(tick, park.tz).date().isoformat() != key:
+            raise ValueError(f"Unexpected opening date for {key}")
+        raw = Path(raw_dir) / f"{key}.json.gz"
+        if not raw.is_file():
+            continue
+        with gzip.open(raw, "rt", encoding="utf-8") as source:
+            document = json.load(source)
+        if (document.get("id") != park.id or document.get("entityType") != "PARK"
+                or document.get("range", {}).get("from") != key or document.get("next")):
+            raise ValueError(f"Expected complete {park.name} history for {key}")
+        schedule = archived_shows(document["entities"], tick)
+        if schedule["events"]:
+            days[key] = schedule
+            added += 1
+    if added:
+        archive = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+            "version": 1, "park_id": park.id, "timezone": park.timezone,
+            "policy": "frozen_before_first_observation", "source": "ThemeParks.wiki timestamped show history",
+        }
+        archive["days"] = days
+        handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as target:
+                json.dump(archive, target, separators=(",", ":"))
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    print(f"{park.name}: added {added} opening show schedules from local history", flush=True)
+    return added
 
 
 def reencode_cached_history(dataset_path, raw_dir, park="disneyland"):
@@ -288,11 +341,16 @@ def main():
     parser.add_argument("--raw-dir", type=Path)
     parser.add_argument("--reencode-cache", action="store_true",
                         help="Rebuild imported tokens from local raw history; no API key or network needed")
+    parser.add_argument("--cache-shows", action="store_true",
+                        help="Add missing opening schedules from cached park history without downloading data")
     args = parser.parse_args()
     settings = settings_for(args.park)
     args.dataset = args.dataset or settings.DATASET
     args.raw_dir = args.raw_dir or settings.RAW_DIR
     try:
+        if args.cache_shows:
+            cache_opening_shows(args.dataset, args.raw_dir, args.park)
+            return
         if args.reencode_cache:
             reencode_cached_history(args.dataset, args.raw_dir, args.park)
             return

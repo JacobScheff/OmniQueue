@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from ml.data import CLOSED, DOWN, OVERFLOW, REFURBISHMENT, UNKNOWN, VOCAB_SIZE
 from ml.availability import advance_ages, history_ages
+from ml.events import EVENT_WIDTH, V4
 
 
 def select_device(name="auto"):
@@ -265,7 +266,7 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
 
     def __init__(self, num_rides, embedding_size=16, hidden_size=128, *,
                  architecture="ride_horizon_v3", **settings):
-        if architecture != "ride_horizon_v3":
+        if architecture not in ("ride_horizon_v3", V4):
             raise ValueError(f"Unsupported horizon architecture: {architecture}")
         super().__init__(num_rides, embedding_size, hidden_size, **settings)
         self.architecture = architecture
@@ -273,6 +274,16 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
             nn.Linear(hidden_size + 2 * embedding_size + 6 + 3, 2 * hidden_size), nn.GELU(),
             nn.Linear(2 * hidden_size, hidden_size), nn.LayerNorm(hidden_size),
         )
+        self.calendar_width = 6
+        if architecture == V4:
+            # Preserve v3 initialization and start with no event effect. New
+            # columns sit before the five numeric or three lead features.
+            self.calendar_width += EVENT_WIDTH
+            for layer, tail in ((self.input, 5), (self.horizon_query[0], 3)):
+                weight = layer.weight.detach()
+                zeros = weight.new_zeros(layer.out_features, EVENT_WIDTH)
+                layer.weight = nn.Parameter(torch.cat((weight[:, :-tail], zeros, weight[:, -tail:]), dim=1))
+                layer.in_features += EVENT_WIDTH
 
     def horizon_logits(self, origin_states, origin_tokens, future_features, leads):
         """[batch, leads, rides, vocab]; no future observations or generated inputs."""
@@ -343,7 +354,7 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
             raise ValueError("History must have shape [nonempty ticks, checkpoint rides]")
         if steps < 1 or not math.isfinite(temperature) or temperature <= 0:
             raise ValueError("Steps and temperature must be positive and finite")
-        if time_features.shape != (history.shape[0] + steps - 1, 6):
+        if time_features.shape != (history.shape[0] + steps - 1, self.calendar_width):
             raise ValueError("Calendar features do not cover the history and forecast")
         self.eval()
         immediate, state = self(history.unsqueeze(0), time_features[:len(history)].unsqueeze(0))
@@ -395,6 +406,7 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
 
 def build_model(**settings):
     """Reconstruct architecture from checkpoint metadata, including legacy ones."""
-    architectures = {"ride_transition_v2": TransitionWaitPredictor, "ride_horizon_v3": HorizonWaitPredictor}
+    architectures = {"ride_transition_v2": TransitionWaitPredictor, "ride_horizon_v3": HorizonWaitPredictor,
+                     V4: HorizonWaitPredictor}
     model = architectures.get(settings.get("architecture"), WaitPredictor)
     return model(**settings)

@@ -1,12 +1,14 @@
 """Public read API for OmniQueue Forecasts, deployed independently of the collector."""
 
 import gzip
+import os
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from hashlib import sha256
 
 from flask import Flask, jsonify, request
 
+from ml.config import MODEL_ARCHITECTURE
 from ml.forecast_service import ForecastBusy, ForecastService, ForecastUnavailable
 from ml.forecast_store import ForecastStore
 from ml.parks import PARKS, get_park
@@ -61,7 +63,8 @@ def create_app(service=None):
 
     @app.get("/health")
     def health():
-        return {"status": "ok"}
+        return {"status": "ok", "default_architecture": MODEL_ARCHITECTURE,
+                "source_commit": os.environ.get("RENDER_GIT_COMMIT")}
 
     @app.get("/v1/parks")
     def parks():

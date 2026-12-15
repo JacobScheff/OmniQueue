@@ -79,7 +79,7 @@ class ParkTests(unittest.TestCase):
         with patch.dict("os.environ", {"CRON_SECRET": "test", "FIRESTORE_SERVICE_ACCOUNT_JSON": "test",
                                        "COLLECTOR_PARKS": ",".join(PARKS)}), \
                 patch("api.collect.firestore_client") as client, \
-                patch("api.collect.park_is_open", return_value=True), \
+                patch("api.collect.active_session_start", return_value=datetime.fromisoformat("2026-01-01T08:00Z")), \
                 patch("api.collect.fetch_park_data", return_value=[ride]) as fetch, \
                 patch("api.collect.store_snapshot", return_value=1) as store:
             handler.do_POST()

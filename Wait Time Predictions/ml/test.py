@@ -21,6 +21,7 @@ from ml.data import (
     WAIT_STEP, align_day, load_dataset, time_features, validate_day,
 )
 from ml.model import build_model, select_device
+from ml.events import event_slots, load_calendar, with_schedule
 from ml.availability import (
     FORECAST_POLICY_VERSION, advance_ages, decode_availability, decode_availability_sequence,
 )
@@ -119,12 +120,12 @@ def numeric_wait_errors(predictions, targets):
 
 
 @torch.inference_mode()
-def forecast_day(model, day, rides, device, batch_size, *, transition_totals=None):
+def forecast_day(model, day, rides, device, batch_size, *, transition_totals=None, horizons=HORIZON_MINUTES):
     """Branch from each observed prefix and predict for up to ten hours.
 
     The prefix pass saves a separate GRU state at each origin. Batching those
     independent states avoids re-encoding every prefix for every forecast.
-    V3 queries each saved origin directly; older models consume generated tokens.
+    V3 and v4 query each saved origin directly. Older models consume generated tokens.
     Future observations are read only when collecting scoring targets.
     """
     from zoneinfo import ZoneInfo
@@ -141,7 +142,9 @@ def forecast_day(model, day, rides, device, batch_size, *, transition_totals=Non
     for index in range(len(timestamps) - 2, -1, -1):
         if timestamps[index + 1] - timestamps[index] == TICK_SECONDS:
             remaining[index] = remaining[index + 1] + 1
-    observed_features = torch.tensor(time_features(timestamps[1:], park_timezone), dtype=torch.float32, device=device)
+    slots = event_slots(day, getattr(model, "architecture", None))
+    observed_features = torch.tensor(time_features(timestamps[1:], park_timezone, events=slots),
+                                     dtype=torch.float32, device=device)
     origins, states, first_logits, locks, absences, outage_ages = [], [], [], [], [], []
     hidden = None
     ages = torch.zeros(len(rides), dtype=torch.long, device=device)
@@ -181,7 +184,7 @@ def forecast_day(model, day, rides, device, batch_size, *, transition_totals=Non
         ages = torch.stack(outage_ages[start:start + batch_size])
         observed_ages = ages
         survival = torch.ones_like(ages, dtype=torch.float32)
-        steps = min(max(HORIZON_MINUTES) // 5, max(remaining[index] for index in selected))
+        steps = min(max(horizons) // 5, max(remaining[index] for index in selected))
         paths = []
         for step in range(1, steps + 1):
             # Direct forecasts use exactly the same probabilities, conditional
@@ -199,7 +202,7 @@ def forecast_day(model, day, rides, device, batch_size, *, transition_totals=Non
             if transition_totals is not None:
                 paths.append(prediction.cpu())
             minutes = step * 5
-            if minutes in HORIZON_MINUTES:
+            if minutes in horizons:
                 eligible = lengths >= step
                 if eligible.any():
                     indices = origin_indices[eligible]
@@ -207,7 +210,8 @@ def forecast_day(model, day, rides, device, batch_size, *, transition_totals=Non
                                     tokens[indices + step].cpu()))
             if step < steps:
                 future = [timestamps[index] + (step + 1) * TICK_SECONDS for index in selected]
-                features = torch.tensor(time_features(future, park_timezone), dtype=torch.float32, device=device).unsqueeze(1)
+                features = torch.tensor(time_features(future, park_timezone, events=slots),
+                                        dtype=torch.float32, device=device).unsqueeze(1)
                 if hasattr(model, "horizon_logits"):
                     logits = model.horizon_logits(origin_states, origin_tokens, features, [[step + 1]])
                 else:
@@ -229,7 +233,7 @@ def forecast_day(model, day, rides, device, batch_size, *, transition_totals=Non
     return results
 
 
-def _prepare_test_day(day, rides):
+def _prepare_test_day(day, rides, architecture=None):
     """Prepare independent origin metadata without reading future ride targets."""
     from zoneinfo import ZoneInfo
     from ml.data import PARK_TIMEZONE
@@ -255,16 +259,17 @@ def _prepare_test_day(day, rides):
                                         for tick, (_, right) in interpolated.items()):
             origins.append(index)
             outage_ages.append(ages)
+    features = time_features(timestamps[1:], timezone, events=event_slots(day, architecture))
     return {"tokens": tokens, "timestamps": timestamps, "timezone": timezone,
-            "features": torch.tensor(time_features(timestamps[1:], timezone), dtype=torch.float32),
+            "features": torch.tensor(features, dtype=torch.float32),
             "remaining": remaining, "observed": observed, "origins": origins, "ages": outage_ages}
 
 
 @torch.inference_mode()
-def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=8):
+def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=8, horizons=HORIZON_MINUTES):
     """Evaluate a bounded group of independent days together.
 
-    V3 encodes all days in one causal, padded forward pass. Origin states are
+    V3 and v4 encode all days in one causal, padded forward pass. Origin states are
     then batched across days, and independent future leads share model queries.
     Availability decoding stays causal across leads. Only scoring reads future
     targets, and each origin retains its own session and interpolation limits.
@@ -276,12 +281,13 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
         results = []
         for day in days:
             transitions = empty_transitions()
-            forecasts = forecast_day(model, day, rides, device, batch_size, transition_totals=transitions)
+            forecasts = forecast_day(model, day, rides, device, batch_size, transition_totals=transitions,
+                                     horizons=horizons)
             results.append((forecasts, transitions))
         return results
     from torch.nn.utils.rnn import pad_sequence
     model.eval()
-    prepared = [_prepare_test_day(day, rides) for day in days]
+    prepared = [_prepare_test_day(day, rides, getattr(model, "architecture", None)) for day in days]
     results = [([], empty_transitions()) for _ in days]
     # Round-robin origins keep multiple days represented in each GPU query,
     # rather than draining one day's forecast origins before the next day.
@@ -300,21 +306,18 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
     origin_states = states[:, rows_device, origins_device].contiguous()
     first_logits = immediate[rows_device, origins_device]
     origin_tokens = inputs[rows_device, origins_device]
-    del immediate, states, inputs, features
+    del immediate, states, inputs
     lengths = torch.tensor([prepared[row]["remaining"][origin] for row, origin in zip(rows, origins)])
-    steps = min(max(HORIZON_MINUTES) // 5, int(lengths.max()))
+    steps = min(max(horizons) // 5, int(lengths.max()))
     for start in range(0, len(origins), batch_size):
         end = min(start + batch_size, len(origins))
         selected_rows, selected_origins = rows[start:end], origins[start:end]
         count = end - start
         batch_steps = min(steps, int(lengths[start:end].max()))
-        # Calendar features are known at the origin, including leads after a
-        # day's final observation. Such leads are generated but never scored.
-        calendar = torch.tensor([
-            time_features([prepared[row]["timestamps"][origin] + step * TICK_SECONDS
-                           for step in range(1, batch_steps + 1)], prepared[row]["timezone"])
-            for row, origin in zip(selected_rows, selected_origins)
-        ], dtype=torch.float32, device=device)
+        # Row i already describes tick i+1. Reuse the frozen calendar for
+        # every lead. Padding past each continuous session is never scored.
+        indices = origins_device[start:end, None] + torch.arange(batch_steps, device=device)
+        calendar = features[rows_device[start:end, None], indices.clamp_max(features.size(1) - 1)]
         tokens = origin_tokens[start:end]
         previous = tokens.cpu()
         locked = previous == REFURBISHMENT
@@ -341,7 +344,7 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
             day = prepared[row]
             forecasts, transitions = results[row]
             day_lengths = lengths[start:end][selected]
-            for minutes in HORIZON_MINUTES:
+            for minutes in horizons:
                 step = minutes // 5
                 eligible = day_lengths >= step
                 if step <= batch_steps and eligible.any():
@@ -490,6 +493,7 @@ def evaluate(settings=config, *, checkpoint_source=None, progress=None, show_res
         raise ValueError("Every saved test day needs at least two snapshots")
     model = build_model(**checkpoint["model_config"]).to(device)
     model.load_state_dict(checkpoint["model_state"])
+    calendar = load_calendar(settings.DATASET, checkpoint["park_id"], model.architecture)
     strategy = "Direct multi-horizon" if hasattr(model, "horizon_logits") else "Autoregressive greedy"
     parallel = None
     if hasattr(model, "forecast_probabilities"):
@@ -503,8 +507,8 @@ def evaluate(settings=config, *, checkpoint_source=None, progress=None, show_res
         progress(0, len(dates))
     for start in range(0, len(dates), day_batch_size):
         selected_dates = dates[start:start + day_batch_size]
-        batches = forecast_days(model, [modeling_day(dataset["days"][key]) for key in selected_dates],
-                                checkpoint["rides"], device, settings.BATCH_SIZE,
+        days = [with_schedule(modeling_day(dataset["days"][key]), calendar.get(key)) for key in selected_dates]
+        batches = forecast_days(model, days, checkpoint["rides"], device, settings.BATCH_SIZE,
                                 horizon_batch_size=horizon_batch_size)
         for forecasts, events in batches:
             for name, values in events.items():

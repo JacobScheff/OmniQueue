@@ -21,6 +21,7 @@ from ml.data import (
 )
 from ml.model import build_model, select_device
 from ml.availability import decode_availability, wait_quantiles
+from ml.events import event_slots, load_calendar, with_schedule
 
 
 def summarize_probabilities(probabilities, rides, timestamps, initial_tokens):
@@ -208,7 +209,10 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
         if steps <= 0:
             steps = 24
     future = [cutoff + TICK_SECONDS * step for step in range(steps)]
-    features = torch.tensor(time_features(timestamps[1:] + future, park_timezone), dtype=torch.float32, device=device)
+    calendar = load_calendar(getattr(settings, "DATASET", None), park.id, model.architecture)
+    slots = event_slots(with_schedule(history_day, calendar.get(key)), model.architecture)
+    features = torch.tensor(time_features(timestamps[1:] + future, park_timezone, events=slots),
+                            dtype=torch.float32, device=device)
     direct = hasattr(model, "forecast_probabilities")
     if direct:
         probabilities = model.forecast_probabilities(tokens.to(device), features, steps=steps,
@@ -227,6 +231,8 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
               "day": key, "timezone": park.timezone, "prediction_start": datetime.fromtimestamp(cutoff, timezone.utc).isoformat(),
               "samples": settings.SAMPLES, "forecast_method": "direct_probabilities" if direct else "sampled_paths",
               "snapshots": snapshots}
+    if slots is not None:
+        result["event_schedule_used"] = bool(slots)
     if print_output:
         print_predictions(result)
     return result

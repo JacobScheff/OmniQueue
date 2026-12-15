@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import parse_qs, urlsplit
 from concurrent.futures import ThreadPoolExecutor
 from ml.parks import PARKS, correct_schedule, get_park
+from ml.events import opening_shows
 
 import httpx
 from google.api_core.exceptions import AlreadyExists, GoogleAPIError
@@ -48,7 +49,7 @@ def fetch_park_data(client, endpoint, field, park=None):
     return payload[field]
 
 
-def park_is_open(client, sampled_at, park_date, park=None):
+def active_session_start(client, sampled_at, park_date, park=None):
     # A session that opens on the last day of a month can close in the next month.
     months = [park_date.strftime("%Y/%m")]
     if park_date.day == 1:
@@ -60,8 +61,8 @@ def park_is_open(client, sampled_at, park_date, park=None):
                 opens = datetime.fromisoformat(session["openingTime"])
                 closes = datetime.fromisoformat(session["closingTime"])
                 if opens <= sampled_at < closes:
-                    return True
-    return False
+                    return opens
+    return None
 
 
 def pack_snapshot(live_data, park=None):
@@ -106,7 +107,7 @@ def firestore_client(service_account_json):
     return firestore.Client(project=info["project_id"], credentials=credentials)
 
 
-def store_snapshot(db, sampled_at, park_date, catalog_version, catalog, rides):
+def store_snapshot(db, sampled_at, park_date, catalog_version, catalog, rides, *, event_schedule=None):
     park_id = catalog["park_id"]
     bucket = sampled_at.replace(minute=sampled_at.minute // 5 * 5, second=0, microsecond=0)
     catalog_ref = db.collection("wait_time_catalogs").document(catalog_version)
@@ -119,13 +120,12 @@ def store_snapshot(db, sampled_at, park_date, catalog_version, catalog, rides):
             pass  # Another invocation published this catalog version.
 
     snapshot_ref = db.collection("wait_time_snapshots").document(f"{park_id}_{bucket:%Y%m%dT%H%MZ}")
+    snapshot = {"sampled_at": sampled_at, "park_date": park_date.isoformat(),
+                "catalog_version": catalog_version, "rides": rides}
+    if event_schedule:
+        snapshot["event_schedule"] = event_schedule
     try:
-        snapshot_ref.create({
-            "sampled_at": sampled_at,
-            "park_date": park_date.isoformat(),
-            "catalog_version": catalog_version,
-            "rides": rides,
-        }, **rpc_options)
+        snapshot_ref.create(snapshot, **rpc_options)
     except AlreadyExists:
         return 0
     return 1
@@ -141,7 +141,7 @@ class handler(BaseHTTPRequestHandler):
             return self.respond(500, status="not_ready", error="unknown_park")
         configured = bool(os.environ.get("CRON_SECRET") and os.environ.get("FIRESTORE_SERVICE_ACCOUNT_JSON"))
         return self.respond(200 if configured else 503, status="ready" if configured else "not_ready",
-                            collector_version=3, configured=configured,
+                            collector_version=4, configured=configured,
                             snapshot_bucket_minutes=5, parks=[park.slug for park in parks],
                             source_commit=os.environ.get("VERCEL_GIT_COMMIT_SHA"))
 
@@ -169,10 +169,16 @@ class handler(BaseHTTPRequestHandler):
             park_date = sampled_at.astimezone(park.tz).date()
             try:
                 with httpx.Client(timeout=5, headers={"User-Agent": "OmniQueueWaitCollector/2.0"}) as client:
-                    if not park_is_open(client, sampled_at, park_date, park):
+                    opening = active_session_start(client, sampled_at, park_date, park)
+                    if opening is None:
                         return {"park": park.slug, "status": "park_closed", "inserted": 0}
-                    version, catalog, rides = pack_snapshot(fetch_park_data(client, "live", "liveData", park), park)
-                inserted = store_snapshot(db, sampled_at, park_date, version, catalog, rides)
+                    live = fetch_park_data(client, "live", "liveData", park)
+                    version, catalog, rides = pack_snapshot(live, park)
+                # One immutable opening snapshot, no extra network request.
+                bucket = int(sampled_at.timestamp()) // 300 * 300
+                schedule = opening_shows(live, bucket) if int(opening.timestamp()) // 300 * 300 == bucket else None
+                inserted = store_snapshot(db, sampled_at, park_date, version, catalog, rides,
+                                          event_schedule=schedule)
                 return {"park": park.slug, "status": "collected", "inserted": inserted}
             except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
                 logger.exception("Park data unavailable: %s", park.slug)

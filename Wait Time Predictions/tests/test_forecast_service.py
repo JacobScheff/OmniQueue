@@ -257,6 +257,7 @@ class ForecastServiceTests(unittest.TestCase):
         backend.dates.return_value = [{"date": str(index)} for index in range(32)]
         backend.forecast.side_effect = ForecastBusy("Busy")
         client = create_app(backend).test_client()
+        self.assertEqual(client.get("/health").json["default_architecture"], "ride_horizon_v4")
         self.assertEqual(client.get("/v1/parks").json["parks"], [park.metadata() for park in PARKS.values()])
         base = "/v1/parks/disneyland"
         first = client.get(f"{base}/day", headers={"Accept-Encoding": "gzip"})

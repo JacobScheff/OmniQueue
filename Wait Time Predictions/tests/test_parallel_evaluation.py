@@ -8,6 +8,7 @@ import torch
 
 from ml.availability import decode_availability, decode_availability_sequence
 from ml.data import CLOSED, DOWN, REFURBISHMENT, UNKNOWN, VOCAB_SIZE
+from ml.events import EVENT_WIDTH, V4
 from ml.model import build_model
 from ml.test import empty_transitions, forecast_day, forecast_days
 
@@ -58,6 +59,22 @@ class ParallelEvaluationTests(unittest.TestCase):
         for key, value in self.model.state_dict().items():
             torch.testing.assert_close(value, before[key])
         self.assertTrue(all(parameter.grad is None for parameter in self.model.parameters()))
+
+    def test_v4_batches_match_serial_forecasts_with_and_without_schedules(self):
+        model = build_model(num_rides=3, embedding_size=4, hidden_size=8, architecture=V4,
+                            attention_heads=2, predict_closed=True).eval()
+        # Simulate learned effects in both projections. They start at zero.
+        with torch.no_grad():
+            for layer, tail in ((model.input, 5), (model.horizon_query[0], 3)):
+                layer.weight[:, -EVENT_WIDTH-tail:-tail].normal_()
+        day = self.days[0]
+        day["event_schedule"] = {"known_at": day["timestamps"][0], "events": [
+            {"category": "parade", "start": day["timestamps"][17]}]}
+        device = torch.device("cpu")
+        parallel = forecast_days(model, self.days, RIDES, device, 32, horizon_batch_size=8)
+        for sample, (forecasts, _) in zip(self.days, parallel, strict=True):
+            serial = forecast_day(model, sample, RIDES, device, 32)
+            self.assertEqual(indexed(forecasts), indexed(serial))
 
     def test_chunk_sizes_padding_and_other_days_cannot_change_forecasts(self):
         expected = forecast_days(self.model, self.days, RIDES, torch.device("cpu"), 64, horizon_batch_size=16)

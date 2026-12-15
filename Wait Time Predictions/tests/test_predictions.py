@@ -539,7 +539,8 @@ class ModelTests(unittest.TestCase):
                     days[f"2026-11-{index + 1:02}"] = {
                         "rides": rides,
                         "timestamps": [1793548800 + index * 86400 + tick * 300 for tick in range(40 + index)],
-                        "tokens": [[index + 1, DOWN, index + 3] for tick in range(40 + index)],
+                        # Both common rides need an observed wait to qualify for the checkpoint.
+                        "tokens": [[index + 1, 2 if tick == 0 else DOWN, index + 3] for tick in range(40 + index)],
                     }
                 settings = SimpleNamespace(
                     DATASET=root / "data.json.gz", CHECKPOINT=root / "model.pt", DEVICE="cpu", SEED=42,

@@ -29,6 +29,8 @@ def main():
     from ml.attractions import modeling_day, validate_checkpoint_rides
     from ml.data import TOKEN_LABELS, align_day, load_dataset, time_features, validate_day
     from ml.model import build_model, select_device
+    from ml.events import event_slots, load_calendar, with_schedule
+    from ml.parks import get_park
     from ml.run import summarize
 
     settings = json.loads(sys.stdin.readline())
@@ -46,6 +48,9 @@ def main():
     model = build_model(**checkpoint["model_config"]).to(device)
     model.load_state_dict(checkpoint["model_state"])
     model.eval()
+    zone = get_park(checkpoint["park_id"]).tz
+    calendar = load_calendar(settings["dataset"], checkpoint["park_id"], model.architecture)
+    slots = event_slots(with_schedule(day, calendar.get(settings["day"])), model.architecture)
     closing = int(day.get("closing_at", day["timestamps"][-1]+300))
     split = next((name for name in ("train", "validation", "test")
                   if settings["day"] in checkpoint.get(name+"_dates", [])), "outside_recorded_splits")
@@ -68,7 +73,7 @@ def main():
                 snapshots = []
                 with torch.inference_mode(), redirect_stdout(sys.stderr):
                     if future:
-                        features = torch.tensor(time_features(history["timestamps"][1:]+future),
+                        features = torch.tensor(time_features(history["timestamps"][1:]+future, zone, events=slots),
                                                 dtype=torch.float32, device=device)
                         paths = model.forecast(tokens.to(device), features, steps=len(future),
                                                samples=settings["samples"], temperature=1.0,

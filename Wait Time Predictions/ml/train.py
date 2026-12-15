@@ -1,4 +1,4 @@
-"""Train on whole operating days, with seeded random validation/test holdouts."""
+"""Train on whole operating days with seeded random or chronological holdouts."""
 
 import math
 import random
@@ -18,23 +18,28 @@ if __package__ in (None, ""):
 from ml import config
 from ml.attractions import is_excluded
 from ml.data import (
-    CLOSED, DOWN, OVERFLOW, REFURBISHMENT, TICK_SECONDS, TOKEN_LABELS, UNKNOWN, VOCAB_SIZE,
+    CLOSED, DOWN, OVERFLOW, PARK_TIMEZONE, REFURBISHMENT, TICK_SECONDS, TOKEN_LABELS, UNKNOWN, VOCAB_SIZE,
     align_day, load_dataset, time_features,
 )
 from ml.model import build_model, select_device, token_loss
 from ml.availability import advance_ages, fit_breakdown_hazards
+from ml.events import V4, event_slots, load_calendar, with_schedule
 
 
 class Days(Dataset):
     """Each sequence starts with the first observation of its operating day."""
 
-    def __init__(self, days, rides, park_timezone=None):
+    def __init__(self, days, rides, park_timezone=None, *, architecture=None):
         self.days = []
+        self.scheduled_days = 0
         for day in days:
             tokens = align_day(day, rides)
             if len(tokens) < 2:
                 continue
-            features = torch.tensor(time_features(day["timestamps"], **({"park_timezone": park_timezone} if park_timezone else {})), dtype=torch.float32)
+            slots = event_slots(day, architecture)
+            self.scheduled_days += bool(slots)
+            features = torch.tensor(time_features(day["timestamps"], park_timezone or PARK_TIMEZONE, events=slots),
+                                    dtype=torch.float32)
             timestamps = np.asarray(day["timestamps"], dtype=np.int64)
             if np.any(np.diff(timestamps) <= 0):
                 raise ValueError("Day timestamps must be strictly increasing")
@@ -71,8 +76,9 @@ def collate_days(days):
     )
 
 
-def split_dates(dates, train_fraction, val_fraction, test_fraction, *, seed=config.SEED):
-    """Randomly assign whole days, reproducibly, keeping enabled splits nonempty."""
+def split_dates(dates, train_fraction, val_fraction, test_fraction, *, seed=config.SEED,
+                chronological=False):
+    """Assign whole days, keeping enabled splits nonempty."""
     fractions = (train_fraction, val_fraction, test_fraction)
     if (any(not math.isfinite(value) or value < 0 for value in fractions)
             or train_fraction <= 0 or not math.isclose(sum(fractions), 1.0, abs_tol=1e-9)):
@@ -94,8 +100,8 @@ def split_dates(dates, train_fraction, val_fraction, test_fraction, *, seed=conf
                     key=lambda i: targets[i] - counts[i])
         counts[index] += 1
     train_end, val_end = counts[0], counts[0] + counts[1]
-    random.Random(seed).shuffle(dates)
-    # Sorting within a group keeps logs readable; membership is randomized.
+    if not chronological:
+        random.Random(seed).shuffle(dates)
     return tuple(sorted(group) for group in (dates[:train_end], dates[train_end:val_end], dates[val_end:]))
 
 
@@ -301,11 +307,18 @@ def train(settings=config):
     dates = sorted(day for day, row in dataset["days"].items() if len(row["timestamps"]) >= 2)
     if not dates:
         raise ValueError("Dataset contains no complete days with at least two snapshots")
+    chronological = getattr(settings, "CHRONOLOGICAL", False)
     train_dates, validation_dates, test_dates = split_dates(
         dates, settings.TRAIN_SPLIT, settings.VAL_SPLIT, settings.TEST_SPLIT,
-        seed=settings.SEED,
+        seed=settings.SEED, chronological=chronological,
     )
-    training = [dataset["days"][day] for day in train_dates]
+    architecture = getattr(settings, "MODEL_ARCHITECTURE", config.MODEL_ARCHITECTURE)
+    calendar = load_calendar(settings.DATASET, park.id, architecture)
+
+    def selected_days(keys):
+        return [with_schedule(dataset["days"][key], calendar.get(key)) for key in keys]
+
+    training = selected_days(train_dates)
     eligible = set(dataset["eligible_ride_ids"]) if "eligible_ride_ids" in dataset else None
     excluded_ids = {ride["id"] for day in training for ride in day["rides"]
                     if is_excluded(ride) or (eligible is not None and ride["id"] not in eligible)}
@@ -321,7 +334,7 @@ def train(settings=config):
     rides = [ride_by_id[key] for key in sorted(ride_by_id.keys() & timed_ids)]
     if not rides:
         raise ValueError("Dataset contains no eligible attractions with numeric wait readings in the training split")
-    train_days = Days(training, rides, park.tz)
+    train_days = Days(training, rides, park.tz, architecture=architecture)
     if not train_days:
         raise ValueError("Dataset needs an operating day with at least two snapshots")
     train_loader = DataLoader(train_days, batch_size=settings.BATCH_SIZE, shuffle=True,
@@ -329,27 +342,30 @@ def train(settings=config):
     validation_loader = None
     if validation_dates:
         validation_loader = DataLoader(
-            Days([dataset["days"][day] for day in validation_dates], rides, park.tz),
+            Days(selected_days(validation_dates), rides, park.tz, architecture=architecture),
             batch_size=settings.BATCH_SIZE, shuffle=False,
             pin_memory=device.type == "cuda", collate_fn=collate_days,
         )
     model_config = {
         "num_rides": len(rides), "embedding_size": settings.EMBEDDING_SIZE,
         "hidden_size": settings.HIDDEN_SIZE,
-        "architecture": getattr(settings, "MODEL_ARCHITECTURE", config.MODEL_ARCHITECTURE),
+        "architecture": architecture,
         "attention_blocks": getattr(settings, "ATTENTION_BLOCKS", config.ATTENTION_BLOCKS),
         "attention_heads": getattr(settings, "ATTENTION_HEADS", config.ATTENTION_HEADS),
         "dropout": getattr(settings, "DROPOUT", config.DROPOUT),
         "predict_closed": True,
         "breakdown_hazards": fit_breakdown_hazards(training, rides),
     }
-    if model_config["architecture"] == "ride_horizon_v3" and not objective["horizon_weight"]:
-        raise ValueError("ride_horizon_v3 requires HORIZON_WEIGHT > 0; use ride_transition_v2 for one-step training")
+    if architecture in ("ride_horizon_v3", V4) and not objective["horizon_weight"]:
+        raise ValueError(f"{architecture} requires HORIZON_WEIGHT > 0; use ride_transition_v2 for one-step training")
+    if architecture == V4:
+        print(f"V4 opening show schedules: {train_days.scheduled_days}/{len(train_days)} training days", flush=True)
     model = build_model(**model_config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=settings.LEARNING_RATE)
     description = torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU"
     print(f"Training on {device} ({description}), {sum(p.numel() for p in model.parameters()):,} parameters", flush=True)
-    print(f"Random whole-day split (seed {settings.SEED}): {len(train_dates)} train, "
+    split_label = "Chronological" if chronological else "Random"
+    print(f"{split_label} whole-day split (seed {settings.SEED}): {len(train_dates)} train, "
           f"{len(validation_dates)} validation, {len(test_dates)} test; {len(rides)} rides", flush=True)
     for label, selected in (("Train", train_dates), ("Validation", validation_dates), ("Test", test_dates)):
         if selected:
@@ -385,9 +401,11 @@ def train(settings=config):
             "rides": rides, "token_labels": TOKEN_LABELS, "history": "full_day",
             "park_id": dataset["park_id"], "timezone": park.timezone, "train_dates": train_dates,
             "validation_dates": validation_dates, "test_dates": test_dates,
-            "split": {"method": "random_days", "seed": settings.SEED, "train": settings.TRAIN_SPLIT,
+            "split": {"method": "chronological" if chronological else "random_days",
+                      "seed": settings.SEED, "train": settings.TRAIN_SPLIT,
                       "validation": settings.VAL_SPLIT, "test": settings.TEST_SPLIT},
             "epoch": number, "training_loss": training_loss, "training_accuracy": accuracy,
+            "scheduled_training_days": train_days.scheduled_days,
             "validation_loss": validation_loss, "validation_accuracy": validation_accuracy,
             "objective": {**objective, "rollout_warmup_epochs": warmup},
             "training_nll": train_metrics["nll"], "validation_nll": validation_metrics.get("nll"),
@@ -415,16 +433,23 @@ def main():
     parser.add_argument("--park", choices=PARKS, default=config.PARK)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default=config.DEVICE)
     parser.add_argument("--epochs", type=int, default=config.EPOCHS)
+    parser.add_argument("--batch-size", type=int, default=config.BATCH_SIZE)
     parser.add_argument("--seed", type=int, default=config.SEED)
     parser.add_argument("--checkpoint", type=Path, help="Destination for this training run's best model")
     parser.add_argument("--dataset", type=Path)
     parser.add_argument("--run-name", help="Display name stored with this model")
+    parser.add_argument("--chronological", action="store_true",
+                        help="Reserve the latest whole days for validation and then testing")
+    parser.add_argument("--architecture", default=config.MODEL_ARCHITECTURE,
+                        choices=("ride_horizon_v3", V4, "ride_transition_v2", "ride_gru_attention_v1", "park_gru_v1"))
     parser.add_argument("--train-split", type=float, default=config.TRAIN_SPLIT)
     parser.add_argument("--val-split", type=float, default=config.VAL_SPLIT)
     parser.add_argument("--test-split", type=float, default=config.TEST_SPLIT)
     args = parser.parse_args()
     try:
         settings = settings_for(args.park, DEVICE=args.device, EPOCHS=args.epochs, SEED=args.seed, RUN_NAME=args.run_name,
+                                CHRONOLOGICAL=args.chronological, BATCH_SIZE=args.batch_size,
+                                MODEL_ARCHITECTURE=args.architecture,
                                 TRAIN_SPLIT=args.train_split, VAL_SPLIT=args.val_split, TEST_SPLIT=args.test_split)
         if args.checkpoint:
             settings.CHECKPOINT = args.checkpoint.resolve()

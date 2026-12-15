@@ -19,6 +19,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ml import config
+from ml.events import event_features
 
 TICK_SECONDS = 300
 MAX_INTERPOLATED_TICKS = 4
@@ -72,7 +73,7 @@ def save_dataset(path, dataset):
             os.unlink(temporary)
 
 
-def time_features(timestamps, park_timezone=PARK_TIMEZONE):
+def time_features(timestamps, park_timezone=PARK_TIMEZONE, *, events=None):
     """Calendar features available for observed and future ticks, in park time."""
     rows = []
     for timestamp in timestamps:
@@ -83,6 +84,8 @@ def time_features(timestamps, park_timezone=PARK_TIMEZONE):
             for cycle, period in zip(cycles, (1440, 7, 365.25))
             for value in (math.sin(2 * math.pi * cycle / period), math.cos(2 * math.pi * cycle / period))
         ])
+        if events is not None:
+            rows[-1].extend(event_features(timestamp, events))
     return rows
 
 
@@ -120,6 +123,8 @@ def history_from_json(path):
               "rides": [{"id": ride_id, "name": names[ride_id]} for ride_id in ride_ids]}
     if "expected_timestamps" in payload:
         result["expected_timestamps"] = payload["expected_timestamps"]
+    if "event_schedule" in payload:
+        result["event_schedule"] = payload["event_schedule"]
     return result
 
 
@@ -171,6 +176,7 @@ def collect_day(ticks, snapshots, catalog):
     names = {}
     seen = set()
     expected = set(ticks)
+    schedule = None
     for snapshot in sorted(snapshots, key=lambda row: row["sampled_at"]):
         timestamp = int(snapshot["sampled_at"].timestamp()) // TICK_SECONDS * TICK_SECONDS
         if expected and timestamp not in expected:
@@ -188,15 +194,20 @@ def collect_day(ticks, snapshots, catalog):
         except ValueError:
             continue
         rows[timestamp] = by_id
+        if ticks and timestamp == ticks[0]:
+            schedule = snapshot.get("event_schedule")
         names.update({ride["id"]: ride["name"] for ride in rides})
     ride_ids = sorted(names)
     timestamps = sorted(rows)
-    return interpolate_day({
+    day = {
         "timestamps": timestamps,
         "expected_timestamps": ticks,
         "rides": [{"id": ride_id, "name": names[ride_id]} for ride_id in ride_ids],
         "tokens": [[rows[tick].get(ride_id, MISSING) for ride_id in ride_ids] for tick in timestamps],
-    })
+    }
+    if schedule and ticks[0] in rows:
+        day["event_schedule"] = schedule
+    return interpolate_day(day)
 
 
 def _interpolate_token(start, end, offset, span):
@@ -335,6 +346,8 @@ def merge_history_prefix(previous, current):
     interpolated = {key: value for key, value in previous.get("interpolated_ticks", {}).items()
                     if int(key) < cutoff}
     interpolated.update(current.get("interpolated_ticks", {}))
+    if previous.get("event_schedule") and previous["timestamps"] and previous["timestamps"][0] < cutoff:
+        current = {**current, "event_schedule": previous["event_schedule"]}
     return {**current, "source": "firestore_with_history_prefix", "history_before": cutoff,
             "rides": [names[ride_id] for ride_id in ride_ids], "timestamps": timestamps,
             "tokens": [rows[timestamp] for timestamp in timestamps], "interpolated_ticks": interpolated}
