@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from ml.data import MISSING, validate_day
+from ml.data import DOWN, MISSING, interpolate_day, interpolate_forecast_day, validate_day
 from ml.forecast_admin import publish_model
 from ml.forecast_service import ForecastBusy, ForecastService, display_day, legal_starts
 from ml.forecast_store import CHECKPOINT_CHUNK_SIZE, ForecastStore, digest, published_models
@@ -109,6 +109,51 @@ class ForecastServiceTests(unittest.TestCase):
         self.assertEqual(legal_starts(day, ["ride", "absent"]), [600, 1200])
         self.assertEqual(legal_starts(day, ["absent"]), [])
 
+    def test_missed_opening_and_later_gap_allow_forecasts_after_real_readings(self):
+        day = {"rides": [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], "timestamps": [600, 900, 1500],
+               "expected_timestamps": list(range(300, 2100, 300)),
+               "tokens": [[4, DOWN], [6, 3], [10, 5]]}
+        # The collector may already have filled the interior gap.
+        collected = interpolate_day(day)
+        self.assertEqual(collected["timestamps"], [600, 900, 1200, 1500])
+        repaired = interpolate_forecast_day(collected)
+        self.assertEqual(repaired["timestamps"], [300, 600, 900, 1200, 1500])
+        self.assertEqual(repaired["tokens"][0], [4, DOWN])
+        self.assertEqual(repaired["tokens"][3], [8, 4])
+        self.assertEqual(repaired["interpolated_ticks"], {"300": [600, 600], "1200": [900, 1500]})
+        self.assertEqual(interpolate_forecast_day(repaired), repaired)
+        with self.assertRaisesRegex(ValueError, "Missing 1"):
+            validate_day(repaired, before=600)
+        validate_day(repaired, before=900)
+        starts = legal_starts(collected, ["a", "b"])
+        self.assertEqual(starts, [900, 1200, 1800])
+        self.assertEqual(ForecastService.default_start(collected, starts, True,
+                                                     datetime.fromtimestamp(1550, timezone.utc)), 1800)
+        display = display_day(collected, {"a", "b"})
+        self.assertEqual(display["snapshots"][0]["source"], "interpolated")
+        self.assertEqual(display["latest_observation"], 1500)
+        self.assertEqual(collected["timestamps"][0], 600)
+
+    def test_opening_requires_a_real_anchor_in_the_same_session_within_daily_limit(self):
+        ticks = list(range(300, 2700, 300))
+        for expected, observed, starts in [
+            (ticks, [], []), (ticks, [1500], [1800]), (ticks, [1800], []),
+            (ticks, [1500, 2100], []), ([300, 900, 1200], [900], []),
+        ]:
+            with self.subTest(expected=expected, observed=observed):
+                day = {"rides": [{"id": "a"}], "timestamps": observed,
+                       "expected_timestamps": expected, "tokens": [[3] for _ in observed]}
+                self.assertEqual(legal_starts(day, ["a"]), starts)
+
+    def test_partial_opening_waits_for_each_rides_first_reading(self):
+        day = {"rides": [{"id": "a"}, {"id": "b"}], "timestamps": [600, 900],
+               "expected_timestamps": [300, 600, 900, 1200], "tokens": [[4, MISSING], [6, 7]]}
+        repaired = interpolate_forecast_day(day)
+        self.assertEqual(repaired["tokens"], [[4, 7], [4, 7], [6, 7]])
+        self.assertEqual(repaired["interpolated_ticks"]["300"], [600, 900])
+        self.assertEqual(legal_starts(day, ["a", "b"]), [1200])
+        self.assertEqual(day["tokens"][0], [4, MISSING])
+
     def test_retired_seasonal_attractions_do_not_block_current_park_forecasts(self):
         day = {"rides": [{"id": "coaster", "name": "Coaster"}],
                "timestamps": [300, 600, 900], "expected_timestamps": [300, 600, 900, 1200],
@@ -142,8 +187,6 @@ class ForecastServiceTests(unittest.TestCase):
         self.assertEqual(day["tokens"][2], [MISSING, 5])
 
     def test_partial_interpolation_requires_each_observed_endpoint_before_the_forecast(self):
-        from ml.data import interpolate_forecast_day
-
         day = {"rides": [{"id": "a"}, {"id": "b"}], "timestamps": [300, 600, 900, 1200],
                "expected_timestamps": [300, 600, 900, 1200, 1500],
                "tokens": [[1, 2], [MISSING, MISSING], [3, MISSING], [5, 8]]}

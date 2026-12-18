@@ -221,8 +221,8 @@ def _interpolate_token(start, end, offset, span):
     return start if 2 * offset < span else end
 
 
-def interpolate_day(day):
-    """Fill up to four missing scheduled ticks using their observed neighbors."""
+def interpolate_day(day, *, backfill_opening=False):
+    """Repair short scheduled gaps. Only forecasts may estimate the opening."""
     timestamps = day.get("timestamps", [])
     if not timestamps or any(right <= left for left, right in zip(timestamps, timestamps[1:])):
         return day  # Preserve invalid history for the caller's validation.
@@ -234,10 +234,17 @@ def interpolate_day(day):
     if not missing or len(missing) + len(interpolated) > MAX_INTERPOLATED_TICKS:
         return day
     rows = dict(zip(timestamps, day["tokens"]))
-    for tick in missing:
+    first = timestamps[0]
+    opening = missing[:bisect_left(missing, first)]
+    if (backfill_opening and opening and first in expected and str(first) not in interpolated
+            and all(tick + TICK_SECONDS in expected for tick in opening)):
+        # Use the first observation for both endpoints. A replay must wait
+        # for that observation, even when only the opening tick is missing.
+        for tick in opening:
+            rows[tick] = list(rows[first])
+            interpolated[str(tick)] = [first, first]
+    for tick in missing[len(opening):]:
         index = bisect_left(timestamps, tick)
-        if index == 0 or index == len(timestamps):
-            continue  # Interpolation needs both endpoints; never extrapolate.
         left, right = timestamps[index - 1:index + 1]
         if any(point not in expected for point in range(left, right + TICK_SECONDS, TICK_SECONDS)):
             continue  # Do not bridge a scheduled break.
@@ -252,8 +259,8 @@ def interpolate_day(day):
 
 
 def interpolate_forecast_day(day):
-    """Also repair short gaps in individual rides for display and inference."""
-    day = interpolate_day(day)
+    """Repair opening and individual ride gaps for display and inference only."""
+    day = interpolate_day(day, backfill_opening=True)
     timestamps = day["timestamps"]
     if not any(MISSING in row for row in day["tokens"]) or any(
             right <= left for left, right in zip(timestamps, timestamps[1:])):
@@ -264,8 +271,27 @@ def interpolate_forecast_day(day):
     interpolated = dict(day.get("interpolated_ticks", {}))
     observed = [tick for tick in timestamps if tick in expected and str(tick) not in interpolated]
     repaired = {}
+    if not observed:
+        return day
+    opening = min(expected)
+
+    def repair(tick, column, token, left, right):
+        repaired.setdefault(tick, list(rows[tick]))[column] = token
+        # A replay must wait until every endpoint used in this row is observed.
+        earlier, later = interpolated.get(str(tick), (left, right))
+        interpolated[str(tick)] = [min(earlier, left), max(later, right)]
+
     for column in range(len(day["rides"])):
         anchors = [tick for tick in observed if rows[tick][column] != MISSING]
+        if not anchors:
+            continue
+        # A partial opening snapshot can have a later first reading for one ride.
+        first = anchors[0]
+        prefix = range(opening, first, TICK_SECONDS)
+        if len(prefix) <= MAX_INTERPOLATED_TICKS and all(t in rows and t in expected for t in prefix):
+            for tick in prefix:
+                if rows[tick][column] == MISSING:
+                    repair(tick, column, rows[first][column], first, first)
         for left, right in zip(anchors, anchors[1:]):
             gap = range(left + TICK_SECONDS, right, TICK_SECONDS)
             if not 0 < len(gap) <= MAX_INTERPOLATED_TICKS or any(
@@ -274,12 +300,8 @@ def interpolate_forecast_day(day):
             for tick in gap:
                 if rows[tick][column] != MISSING:
                     continue
-                repaired.setdefault(tick, list(rows[tick]))
                 start, end = rows[left][column], rows[right][column]
-                repaired[tick][column] = _interpolate_token(start, end, tick - left, right - left)
-                # A replay must wait until every endpoint used in this row is observed.
-                earlier, later = interpolated.get(str(tick), (left, right))
-                interpolated[str(tick)] = [min(earlier, left), max(later, right)]
+                repair(tick, column, _interpolate_token(start, end, tick - left, right - left), left, right)
     if not repaired:
         return day
     return {**day, "tokens": [repaired.get(tick, rows[tick]) for tick in timestamps],

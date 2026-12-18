@@ -810,6 +810,7 @@ function render() {
   $("source-note").textContent = frame.pending ? (state.forecastError ? "Adjust the prediction start to resolve the error." : "Generate a forecast to explore this time.")
     : frame.source === "predicted" ? (frame.forecast_method === "direct_probabilities"
       ? "Stable availability · median wait when operating" : `${state.meta.samples} paths · median wait when operating`)
+    : frame.source === "interpolated" && tick < frame.endpoints[0] ? "Estimated from the first available readings"
     : frame.source === "interpolated" ? `Estimated between ${clock(frame.endpoints[0])} and ${clock(frame.endpoints[1])}`
     : frame.source === "observed" ? "Saved five-minute snapshot · real park observations"
     : frame.source === "break" ? "No operating session scheduled at this time."
@@ -910,7 +911,8 @@ function renderDetail(ride, frame) {
   $("detail-wait").insertAdjacentHTML("beforeend", errorBadge(ride, frame));
   $("detail-meta").textContent = frame.pending ? "Generate a forecast for this time."
     : frame.source === "predicted" ? `${ride.wait !== null ? `${ride.p10 ?? "—"}–${ride.p90 ?? "—"} min p10–p90 when operating · ` : ""}${Math.round((ride.down_probability || 0) * 100)}% down · ${Math.round((ride.closed_probability || 0) * 100)}% closed`
-    : frame.source === "interpolated" ? "Linearly interpolated from surrounding observations; rounded to five minutes."
+    : frame.source === "interpolated" && frame.timestamp < frame.endpoints[0] ? "Missing opening values use the first available readings."
+    : frame.source === "interpolated" ? "Estimated from nearby observations and rounded to five minutes."
     : "Waits are saved in five-minute buckets. Gaps in the chart indicate unavailable waits.";
   const error = predictionError(ride, frame);
   if (error) $("detail-meta").textContent += ` ${error.title}`;

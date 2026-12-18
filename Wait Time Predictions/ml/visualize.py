@@ -29,7 +29,7 @@ from ml.attractions import is_excluded, modeling_day
 from ml.parks import PARKS, get_park
 from ml.data import (
     CLOSED, DOWN, MISSING, OVERFLOW, REFURBISHMENT,
-    TICK_SECONDS, TOKEN_LABELS, UNKNOWN, WAIT_STEP, interpolate_day, load_dataset,
+    TICK_SECONDS, TOKEN_LABELS, UNKNOWN, WAIT_STEP, interpolate_forecast_day, load_dataset,
 )
 from ml.run import park_timestamp, predict
 
@@ -161,7 +161,7 @@ class Visualizer:
         if key not in available:
             raise ValueError("Choose a day in the local dataset")
         eligible = dataset.get("eligible_ride_ids")
-        day = interpolate_day(modeling_day(available[key], set(eligible) if eligible is not None else None))
+        day = interpolate_forecast_day(modeling_day(available[key], set(eligible) if eligible is not None else None))
         expected = day.get("expected_timestamps", day["timestamps"])
         if not expected:
             raise ValueError("This day has no published schedule or observations")
