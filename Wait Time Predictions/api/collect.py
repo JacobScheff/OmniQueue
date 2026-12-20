@@ -11,7 +11,7 @@ from struct import Struct
 from zoneinfo import ZoneInfo
 from urllib.parse import parse_qs, urlsplit
 from concurrent.futures import ThreadPoolExecutor
-from ml.parks import PARKS, correct_schedule, get_park
+from ml.parks import PARKS, correct_schedule, get_park, operating_sessions
 from ml.events import opening_shows
 
 import httpx
@@ -23,7 +23,6 @@ from google.oauth2 import service_account
 PARK_ID = "7340550b-c14d-4def-80bb-acdb51d49a66"
 PARK_TIMEZONE = ZoneInfo("America/Los_Angeles")
 PARK_API = f"https://api.themeparks.wiki/v1/entity/{PARK_ID}"
-OPERATING_HOURS = {"OPERATING", "EXTRA_HOURS", "TICKETED_EVENT", "PRIVATE_EVENT"}
 STATUS_CODES = {"UNKNOWN": 0, "OPERATING": 1, "DOWN": 2, "CLOSED": 3, "REFURBISHMENT": 4}
 MISSING_WAIT = 0xFFFF
 RIDE_RECORD = Struct("<HB")
@@ -42,7 +41,7 @@ def fetch_park_data(client, endpoint, field, park=None):
     response = client.get(f"https://api.themeparks.wiki/v1/entity/{park_id}/{endpoint}")
     response.raise_for_status()
     payload = response.json()
-    if payload.get("id") != park_id or not isinstance(payload.get(field), list):
+    if not isinstance(payload, dict) or payload.get("id") != park_id or not isinstance(payload.get(field), list):
         raise ValueError(f"Invalid park {endpoint} response")
     if field == "schedule":
         return correct_schedule(park_id, payload[field])
@@ -55,13 +54,13 @@ def active_session_start(client, sampled_at, park_date, park=None):
     if park_date.day == 1:
         months.append((park_date - timedelta(days=1)).strftime("%Y/%m"))
 
+    zone = get_park(park).tz if park else PARK_TIMEZONE
+    dates = {park_date, park_date - timedelta(days=1)}
     for month in months:
-        for session in fetch_park_data(client, f"schedule/{month}", "schedule", park):
-            if session["type"] in OPERATING_HOURS:
-                opens = datetime.fromisoformat(session["openingTime"])
-                closes = datetime.fromisoformat(session["closingTime"])
-                if opens <= sampled_at < closes:
-                    return opens
+        schedule = fetch_park_data(client, f"schedule/{month}", "schedule", park)
+        for opens, closes in operating_sessions(schedule, dates, zone):
+            if opens <= sampled_at < closes:
+                return opens
     return None
 
 

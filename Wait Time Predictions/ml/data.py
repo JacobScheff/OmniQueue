@@ -9,7 +9,7 @@ import sys
 import tempfile
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -20,6 +20,7 @@ if __package__ in (None, ""):
 
 from ml import config
 from ml.events import event_features
+from ml.parks import operating_sessions
 
 TICK_SECONDS = 300
 MAX_INTERPOLATED_TICKS = 4
@@ -130,38 +131,9 @@ def history_from_json(path):
 
 def expected_ticks(day, schedule, park_timezone=PARK_TIMEZONE):
     """An operating day includes sessions opening that date, even past midnight."""
-    from api.collect import OPERATING_HOURS
-
     ticks = set()
     closing = 0
-    for session in schedule:
-        if session["type"] not in OPERATING_HOURS:
-            continue
-        opens = datetime.fromisoformat(session["openingTime"])
-        if opens.tzinfo is None:
-            raise ValueError("Invalid scheduled operating hours")
-        local_open = opens.astimezone(park_timezone)
-        if local_open.date() != day:
-            continue
-        closes = datetime.fromisoformat(session["closingTime"])
-        if closes.tzinfo is None:
-            raise ValueError("Invalid scheduled operating hours")
-        if closes < opens:
-            local_close = closes.astimezone(park_timezone)
-            close_time = local_close.time()
-            if (session["type"] == "OPERATING" and local_close.date() == day - timedelta(days=1)
-                    and close_time > local_open.time()):
-                # The archive sometimes labels a daytime close with the previous date.
-                closes = datetime.combine(day, close_time, park_timezone)
-            elif local_close.date() == day and close_time in (time(0), time(1)):
-                if session["type"] == "TICKETED_EVENT":
-                    # An evening event's early-morning close belongs to the next date.
-                    closes = datetime.combine(day + timedelta(days=1), close_time, park_timezone)
-                elif session["type"] == "OPERATING":
-                    # Keep existing coverage for ambiguous regular-hours rows before midnight.
-                    closes = datetime.combine(day + timedelta(days=1), time.min, park_timezone)
-        if closes <= opens:
-            raise ValueError("Invalid scheduled operating hours")
+    for opens, closes in operating_sessions(schedule, {day}, park_timezone):
         start, end = int(opens.timestamp()), int(closes.timestamp())
         closing = max(closing, end)
         ticks.update(range(start // TICK_SECONDS * TICK_SECONDS, end, TICK_SECONDS))
@@ -174,18 +146,18 @@ def collect_day(ticks, snapshots, catalog):
 
     rows = {}
     names = {}
-    seen = set()
+    buckets = {}
     expected = set(ticks)
     schedule = None
     for snapshot in sorted(snapshots, key=lambda row: row["sampled_at"]):
         timestamp = int(snapshot["sampled_at"].timestamp()) // TICK_SECONDS * TICK_SECONDS
         if expected and timestamp not in expected:
             continue
-        if timestamp in seen:
-            # Conflicting observations cannot establish this bucket's history.
-            rows.pop(timestamp, None)
+        # Reject conflicts before a discarded catalog can add rides to every row.
+        buckets[timestamp] = snapshot if timestamp not in buckets else None
+    for timestamp, snapshot in buckets.items():
+        if snapshot is None:
             continue
-        seen.add(timestamp)
         try:
             rides = decode(snapshot, catalog(snapshot["catalog_version"]))
             by_id = {ride["id"]: ride_token(ride) for ride in rides}
@@ -221,6 +193,14 @@ def _interpolate_token(start, end, offset, span):
     return start if 2 * offset < span else end
 
 
+def _session_openings(expected):
+    """Map each scheduled tick to the first tick since the last break."""
+    openings = {}
+    for tick in sorted(expected):
+        openings[tick] = openings.get(tick - TICK_SECONDS, tick)
+    return openings
+
+
 def interpolate_day(day, *, backfill_opening=False):
     """Repair short scheduled gaps. Only forecasts may estimate the opening."""
     timestamps = day.get("timestamps", [])
@@ -234,20 +214,20 @@ def interpolate_day(day, *, backfill_opening=False):
     if not missing or len(missing) + len(interpolated) > MAX_INTERPOLATED_TICKS:
         return day
     rows = dict(zip(timestamps, day["tokens"]))
-    first = timestamps[0]
-    opening = missing[:bisect_left(missing, first)]
-    if (backfill_opening and opening and first in expected and str(first) not in interpolated
-            and all(tick + TICK_SECONDS in expected for tick in opening)):
-        # Use the first observation for both endpoints. A replay must wait
-        # for that observation, even when only the opening tick is missing.
-        for tick in opening:
-            rows[tick] = list(rows[first])
-            interpolated[str(tick)] = [first, first]
-    for tick in missing[len(opening):]:
+    openings = _session_openings(expected)
+    for tick in missing:
         index = bisect_left(timestamps, tick)
-        left, right = timestamps[index - 1:index + 1]
-        if any(point not in expected for point in range(left, right + TICK_SECONDS, TICK_SECONDS)):
-            continue  # Do not bridge a scheduled break.
+        right = timestamps[index]
+        if openings.get(right) != openings[tick]:
+            continue  # No reading before this session closed.
+        if index == 0 or timestamps[index - 1] < openings[tick]:
+            if backfill_opening and str(right) not in interpolated:
+                rows[tick] = list(rows[right])
+                interpolated[str(tick)] = [right, right]
+            continue
+        left = timestamps[index - 1]
+        if left not in expected:
+            continue
         rows[tick] = [_interpolate_token(start, end, tick - left, right - left)
                       for start, end in zip(rows[left], rows[right])]
         interpolated[str(tick)] = [left, right]
@@ -273,7 +253,7 @@ def interpolate_forecast_day(day):
     repaired = {}
     if not observed:
         return day
-    opening = min(expected)
+    openings = _session_openings(expected)
 
     def repair(tick, column, token, left, right):
         repaired.setdefault(tick, list(rows[tick]))[column] = token
@@ -283,25 +263,22 @@ def interpolate_forecast_day(day):
 
     for column in range(len(day["rides"])):
         anchors = [tick for tick in observed if rows[tick][column] != MISSING]
-        if not anchors:
-            continue
-        # A partial opening snapshot can have a later first reading for one ride.
-        first = anchors[0]
-        prefix = range(opening, first, TICK_SECONDS)
-        if len(prefix) <= MAX_INTERPOLATED_TICKS and all(t in rows and t in expected for t in prefix):
-            for tick in prefix:
-                if rows[tick][column] == MISSING:
-                    repair(tick, column, rows[first][column], first, first)
-        for left, right in zip(anchors, anchors[1:]):
-            gap = range(left + TICK_SECONDS, right, TICK_SECONDS)
-            if not 0 < len(gap) <= MAX_INTERPOLATED_TICKS or any(
-                    tick not in rows or tick not in expected for tick in gap):
+        for index, right in enumerate(anchors):
+            opening = openings[right]
+            # The first reading after a break can only fill this session's prefix.
+            left = anchors[index - 1] if index and anchors[index - 1] >= opening else None
+            gap = range(opening if left is None else left + TICK_SECONDS, right, TICK_SECONDS)
+            if not 0 < len(gap) <= MAX_INTERPOLATED_TICKS or any(tick not in rows for tick in gap):
                 continue
             for tick in gap:
                 if rows[tick][column] != MISSING:
                     continue
-                start, end = rows[left][column], rows[right][column]
-                repair(tick, column, _interpolate_token(start, end, tick - left, right - left), left, right)
+                end = rows[right][column]
+                if left is None:
+                    repair(tick, column, end, right, right)
+                else:
+                    token = _interpolate_token(rows[left][column], end, tick - left, right - left)
+                    repair(tick, column, token, left, right)
     if not repaired:
         return day
     return {**day, "tokens": [repaired.get(tick, rows[tick]) for tick in timestamps],

@@ -2,6 +2,8 @@
 
 The Vercel function `POST /api/collect` stores separate snapshots in Cloud Firestore for each park in the [shared catalog](ml/parks.py), using data from [ThemeParks.wiki](https://www.themeparks.wiki/api). It checks the park's published schedule before fetching rides. Outside published operating, extra, or event hours, the route returns `park_closed` and writes zero documents. Published schedules determine park closure, so an unannounced park-wide closure during scheduled hours can still produce a snapshot.
 
+The collector and forecast service use the same [operating hours](ml/parks.py). A daytime close stamped one day early is moved to the opening date when its clock time follows opening. For evening ticketed events, a misdated midnight or 1 AM close falls on the following day. For regular hours with an ambiguous same-date close at midnight, 1 AM or 2 AM before opening, coverage ends at midnight. An explicit next-day closing time is honored as published.
+
 ## Storage format
 
 `wait_time_snapshots` holds one document per park per five-minute UTC bucket. The document ID contains the park ID and the bucket start. The fields are `sampled_at` (Firestore timestamp), `park_date` (`YYYY-MM-DD` in the selected park's timezone), `catalog_version`, and `rides` (Firestore bytes). The first successful write for a bucket wins, including when calls overlap.

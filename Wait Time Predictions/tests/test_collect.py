@@ -1,7 +1,33 @@
 import struct
 import unittest
+from datetime import datetime
+from unittest.mock import patch
 
 from api import collect
+
+
+class SessionTests(unittest.TestCase):
+    def test_collector_uses_corrected_hours_and_excludes_the_closing_instant(self):
+        for slug, kind, opening, closing, last_sample, end in [
+            ("seaworld-san-diego", "OPERATING", "2026-01-09T10:00-08:00", "2026-01-08T18:00-08:00",
+             "2026-01-10T01:55Z", "2026-01-10T02:00Z"),
+            ("busch-gardens-tampa-bay", "TICKETED_EVENT", "2026-09-30T19:00-04:00", "2026-09-30T01:00-04:00",
+             "2026-10-01T04:55Z", "2026-10-01T05:00Z"),
+            ("knotts-berry-farm", "OPERATING", "2025-11-01T19:00-07:00", "2025-11-01T02:00-07:00",
+             "2025-11-02T06:55Z", "2025-11-02T07:00Z"),
+        ]:
+            park = collect.get_park(slug)
+            session = {"type": kind, "openingTime": opening, "closingTime": closing}
+            month = datetime.fromisoformat(opening).strftime("%Y/%m")
+
+            def schedule(client, endpoint, field, park):
+                return [session] if endpoint == f"schedule/{month}" else []
+
+            with self.subTest(park=slug), patch.object(collect, "fetch_park_data", side_effect=schedule):
+                for instant, expected in [(last_sample, datetime.fromisoformat(opening)), (end, None)]:
+                    now = datetime.fromisoformat(instant)
+                    self.assertEqual(collect.active_session_start(None, now, now.astimezone(park.tz).date(), park),
+                                     expected)
 
 
 def attraction(ride_id, status, wait=None):

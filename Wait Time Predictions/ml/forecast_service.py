@@ -19,7 +19,7 @@ from api.collect import fetch_park_data
 from ml.attractions import modeling_day
 from ml.data import MISSING, OVERFLOW, TICK_SECONDS, collect_day, expected_ticks, interpolate_forecast_day
 from ml.forecast_store import digest, encode
-from ml.parks import PARKS, settings_for
+from ml.parks import PARKS, attraction_locations, settings_for
 from ml.visualize import observed_ride
 from view import Archive
 
@@ -87,10 +87,13 @@ class ForecastService:
         self.client = httpx.Client(timeout=6, headers={"User-Agent": "OmniQueue/1.0"})
         self.archives = {park.slug: Archive(store.db, park.id) for park in PARKS.values()}
         self.day_locks = {slug: Lock() for slug in PARKS}
+        self.location_locks = {slug: Lock() for slug in PARKS}
         self.day_cache = {}
+        self.location_cache = {}
         self.inference = Lock()
         self.forecasts = OrderedDict()
         self.issued_days = {}
+        self.pending_issues = {}
         self.workspace = tempfile.TemporaryDirectory(prefix="omniqueue-forecast-")
 
     @lru_cache(maxsize=40)
@@ -109,19 +112,24 @@ class ForecastService:
                 return previous
         return today
 
-    @lru_cache(maxsize=30)
-    def locations(self, park, window):
+    def locations(self, park):
+        with self.location_locks[park.slug]:
+            return self._cached_locations(park)
+
+    def _cached_locations(self, park):
+        now = epoch()
+        expires, locations = self.location_cache.get(park, (0, {}))
+        if now < expires:
+            return locations
         try:
             data = fetch_park_data(self.client, "children", "children", park)
-            return {row["id"]: {"name": row["name"], **row["location"]}
-                    for row in data if row.get("entityType") == "ATTRACTION" and row.get("location")
-                    and isinstance(row["location"].get("latitude"), (float, int))
-                    and isinstance(row["location"].get("longitude"), (float, int))
-                    and abs(row["location"]["latitude"] - park.latitude) < .06
-                    and abs(row["location"]["longitude"] - park.longitude) < .06}
+            locations = attraction_locations(park, data)
+            self.location_cache[park] = (now + 21600, locations)
         except (httpx.HTTPError, KeyError, ValueError):
             logging.warning("Attraction coordinates unavailable for %s", park.slug)
-            return {}
+            # Keep the last good coordinates and retry in a minute.
+            self.location_cache[park] = (now + 60, locations)
+        return locations
 
     @lru_cache(maxsize=40)
     def model(self, slug, window):
@@ -209,7 +217,7 @@ class ForecastService:
     def day_payload(self, park, requested, now):
         key, today, day = self.day(park, requested, now, recheck=True)
         model = self.model(park.slug, int(epoch()) // 15)
-        locations = self.locations(park, int(epoch()) // 21600)
+        locations = self.locations(park)
         eligible = self.eligible_rides(day, model)
         display = display_day(day, eligible)
         starts = legal_starts(day, model["ride_ids"]) if model else []
@@ -217,9 +225,7 @@ class ForecastService:
         return {**display, "date": key.isoformat(), "is_today": key == today,
                 "forecast_starts": starts, "default_start": default_start, "model_available": bool(model),
                 "model_version": model["version"] if model else None,
-                "rides": [{**ride, "coordinate": {field: locations[ride["id"]][field]
-                                                  for field in ("latitude", "longitude")}
-                           if ride["id"] in locations else None}
+                "rides": [{**ride, "coordinate": locations.get(ride["id"])}
                           for ride in day["rides"] if ride["id"] in eligible],
                 "state": ("closed" if not display["scheduled"] else "waiting" if not display["snapshots"]
                           else "recorded")}
@@ -244,7 +250,8 @@ class ForecastService:
             candidate = actual[-1] + TICK_SECONDS if actual else None
             return candidate if candidate in starts else None
         # Replay near an hour after opening by default, with earlier choices available.
-        return min(starts, key=lambda tick: abs(tick - day["expected_timestamps"][0] - 3600))
+        opening = day.get("expected_timestamps", day["timestamps"])[0]
+        return min(starts, key=lambda tick: abs(tick - opening - 3600))
 
     def checkpoint(self, park, manifest):
         # The inference lock protects these per-park scratch files while PyTorch reads them.
@@ -269,15 +276,18 @@ class ForecastService:
         model = self.model(park.slug, int(epoch()) // 15)
         starts = legal_starts(day, model["ride_ids"]) if model else []
         default = self.default_start(day, starts, key == today, now)
+        scheduled = set(day.get("expected_timestamps", day["timestamps"]))
         is_live = key == today and default is not None and cutoff in (None, default)
         if not is_live:
             issued = self.store.issued(park.slug, key)
             if issued is not None and (cutoff == issued["start"] or (cutoff is None and key != today)):
-                return issued
+                # Older archives can include predictions during scheduled breaks.
+                return {**issued, "snapshots": [frame for frame in issued["snapshots"]
+                                                if frame["timestamp"] in scheduled]}
         cutoff = default if cutoff is None else cutoff
         if cutoff is None:
             raise ForecastUnavailable("There is no forecast start available for this operating day.")
-        if cutoff not in day.get("expected_timestamps", []):
+        if cutoff not in scheduled:
             raise ForecastUnavailable("Choose a five-minute forecast start during park hours.")
         if not model or cutoff not in starts:
             raise ForecastUnavailable("This start time needs enough recorded waits and a published park model.")
@@ -299,6 +309,9 @@ class ForecastService:
                 result = predict(settings, print_output=False, day_override=day, start_timestamp=cutoff)
                 snapshots = []
                 for frame in result["snapshots"]:
+                    timestamp = int(datetime.fromisoformat(frame["time"]).timestamp())
+                    if timestamp not in scheduled:
+                        continue
                     rides = []
                     for ride in frame["rides"]:
                         wait = ride["wait_minutes"] or {}
@@ -306,8 +319,7 @@ class ForecastService:
                                       "status": ride.get("status", "OPERATING" if wait else "DOWN"),
                                       "wait": wait.get("p50"), "p10": wait.get("p10"), "p90": wait.get("p90"),
                                       "operating_probability": ride.get("operating_probability")})
-                    snapshots.append({"timestamp": int(datetime.fromisoformat(frame["time"]).timestamp()),
-                                      "rides": rides})
+                    snapshots.append({"timestamp": timestamp, "rides": rides})
                 split = next((label for label in ("train", "validation", "test")
                               if key.isoformat() in model[f"{label}_dates"]), None)
                 result = {"snapshots": snapshots, "start": cutoff, "as_of": result["as_of"],
@@ -325,9 +337,17 @@ class ForecastService:
             return {**result, "kind": "replay"}
         issued = {**result, "kind": "live", "issued_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         if self.issued_days.get(park) != key:
+            # Retry the first issuance on the next live request, even if the
+            # latest prediction has changed. Keep at most one payload per park.
+            pending = self.pending_issues.get(park)
+            first = json.loads(gzip.decompress(pending[1])) if pending and pending[0] == key else issued
             try:
-                self.store.save_issued(park, key, issued)
+                self.store.save_issued(park, key, first)
             except GoogleAPIError:
                 logging.exception("Could not save the issued forecast for %s on %s", park, key)
-            self.issued_days[park] = key
+                if first is issued:
+                    self.pending_issues[park] = (key, gzip.compress(encode(first), compresslevel=3))
+            else:
+                self.pending_issues.pop(park, None)
+                self.issued_days[park] = key
         return issued

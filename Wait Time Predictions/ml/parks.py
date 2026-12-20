@@ -1,6 +1,7 @@
 """Supported theme parks and their isolated local workspaces."""
 
 from dataclasses import asdict, dataclass
+from datetime import datetime, time, timedelta
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -69,6 +70,64 @@ def correct_schedule(park_id, schedule):
                 session = {**session, "closingTime": closing}
         corrected.append(session)
     return corrected
+
+
+OPERATING_HOURS = {"OPERATING", "EXTRA_HOURS", "TICKETED_EVENT", "PRIVATE_EVENT"}
+
+
+def operating_sessions(schedule, opening_dates, park_timezone):
+    """Use the same local opening dates and exclusive closes for collection and export."""
+    for session in schedule:
+        kind = session["type"]
+        if kind not in OPERATING_HOURS:
+            continue
+        opens = datetime.fromisoformat(session["openingTime"])
+        if opens.tzinfo is None:
+            raise ValueError("Invalid scheduled operating hours")
+        local_open = opens.astimezone(park_timezone)
+        day = local_open.date()
+        if day not in opening_dates:
+            continue
+        closes = datetime.fromisoformat(session["closingTime"])
+        if closes.tzinfo is None:
+            raise ValueError("Invalid scheduled operating hours")
+        if closes < opens:
+            local_close = closes.astimezone(park_timezone)
+            close_time = local_close.time()
+            if (kind == "OPERATING" and local_close.date() == day - timedelta(days=1)
+                    and close_time > local_open.time()):
+                # Some daytime closes are stamped with the previous date.
+                closes = datetime.combine(day, close_time, park_timezone)
+            elif local_close.date() == day:
+                if kind == "TICKETED_EVENT" and close_time in (time(0), time(1)):
+                    closes = datetime.combine(day + timedelta(days=1), close_time, park_timezone)
+                elif kind == "OPERATING" and close_time in (time(0), time(1), time(2)):
+                    # Ambiguous regular hours only establish coverage through midnight.
+                    closes = datetime.combine(day + timedelta(days=1), time.min, park_timezone)
+        if closes <= opens:
+            raise ValueError("Invalid scheduled operating hours")
+        yield opens, closes
+
+
+def attraction_locations(park, children):
+    """Ignore malformed or out-of-park entries without losing valid map pins."""
+    if not isinstance(children, list):
+        raise ValueError("Invalid location catalog")
+    locations = {}
+    for row in children:
+        if not isinstance(row, dict) or row.get("entityType") != "ATTRACTION":
+            continue
+        ride_id, point = row.get("id"), row.get("location")
+        if not isinstance(ride_id, str) or not ride_id or not isinstance(point, dict):
+            continue
+        lat, lon = point.get("latitude"), point.get("longitude")
+        if (type(lat) in (float, int) and type(lon) in (float, int)
+                and park.latitude - .06 < lat < park.latitude + .06
+                and park.longitude - .06 < lon < park.longitude + .06):
+            locations[ride_id] = {"latitude": lat, "longitude": lon}
+    if not locations:
+        raise ValueError("The attraction catalog contains no park coordinates")
+    return locations
 
 
 def get_park(value="disneyland"):

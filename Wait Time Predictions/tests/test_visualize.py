@@ -158,6 +158,15 @@ class VisualizerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing 2"):
             self.result(job)
 
+    def test_forecast_cannot_start_during_a_break_or_at_reopening_or_close(self):
+        self.day["expected_timestamps"] = self.day["timestamps"] = self.ticks[:2] + self.ticks[4:]
+        self.day["tokens"] = [[2]] * 4
+        self.save()
+        for clock in ("08:10", "08:15", "08:20", "08:30"):
+            with self.subTest(clock=clock), self.assertRaises(ValueError):
+                self.app.start_forecast("2026-11-01", clock)
+        self.assertEqual(self.result(self.app.start_forecast("2026-11-01", "08:25"))["state"], "complete")
+
     def test_invalid_days_times_and_missing_checkpoints_have_actionable_errors(self):
         with self.assertRaisesRegex(ValueError, "Choose a day"):
             self.app.day_payload("2026-12-01")
@@ -174,6 +183,7 @@ class VisualizerTests(unittest.TestCase):
         path = self.root / "locations.json"
         response = Mock()
         response.json.return_value = {"id": PARK_ID, "children": [
+            None, {"entityType": "ATTRACTION", "location": "unknown"},
             {"id": "ride-a", "entityType": "ATTRACTION", "location": {"latitude": 33.81, "longitude": -117.92}},
             {"id": "bad", "entityType": "ATTRACTION", "location": {"latitude": 0, "longitude": 0}},
         ]}

@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+from google.api_core.exceptions import ServiceUnavailable
+
 from ml.data import DOWN, MISSING, interpolate_day, interpolate_forecast_day, validate_day
 from ml.forecast_admin import publish_model
 from ml.forecast_service import ForecastBusy, ForecastService, display_day, legal_starts
@@ -17,6 +19,79 @@ from ml.parks import PARKS, get_park
 
 
 class ForecastServiceTests(unittest.TestCase):
+    def make_service(self):
+        service = ForecastService(Mock())
+        self.addCleanup(service.workspace.cleanup)
+        self.addCleanup(service.client.close)
+        return service
+
+    def test_failed_archive_write_retries_the_original_live_forecast(self):
+        service = self.make_service()
+        key = date(2026, 11, 27)
+        save = service.store.save_issued
+        save.side_effect = [ServiceUnavailable("offline"), None]
+        with self.assertLogs(level="ERROR"):
+            first = service.finish_forecast("epcot", key, {"start": 300}, True)
+        self.assertEqual(service.finish_forecast("epcot", key, {"start": 600}, True)["start"], 600)
+        service.finish_forecast("epcot", key, {"start": 900}, True)
+        self.assertEqual(save.call_count, 2)
+        save.assert_called_with("epcot", key, first)
+
+    def test_invalid_coordinates_only_affect_that_attraction_and_failures_can_recover(self):
+        service = self.make_service()
+        park = get_park("epcot")
+        valid = {"id": "a", "entityType": "ATTRACTION", "name": "Ride",
+                 "location": {"latitude": park.latitude, "longitude": park.longitude}}
+        rows = [None, {**valid, "id": "b", "location": ["bad"]}, {"entityType": "ATTRACTION"}, valid]
+        responses = [ValueError("offline"), rows, []]
+        with patch("ml.forecast_service.fetch_park_data", side_effect=responses) as fetch, \
+                patch("ml.forecast_service.epoch", side_effect=[1, 30, 61, 62, 22000]):
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(service.locations(park), {})
+                self.assertEqual(service.locations(park), {})
+            self.assertEqual(service.locations(park), {"a": valid["location"]})
+            self.assertEqual(service.locations(park), {"a": valid["location"]})
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(service.locations(park), {"a": valid["location"]})
+            self.assertEqual(fetch.call_count, 3)
+
+    def test_live_and_saved_forecasts_omit_scheduled_breaks(self):
+        service = self.make_service()
+        park, key = get_park("epcot"), date(2026, 11, 27)
+        day = {"timestamps": [300], "expected_timestamps": [300, 600, 1500],
+               "tokens": [[4]], "rides": [{"id": "a"}]}
+        service.day = Mock(return_value=(key, key, day))
+        service.model = Mock(return_value={"ride_ids": ["a"], "version": "v4", "name": "Test", "samples": 1,
+                                           "seed": 42, "temperature": 1, "train_dates": [], "test_dates": [],
+                                           "validation_dates": []})
+        service.checkpoint = Mock()
+        now = datetime.fromtimestamp(350, timezone.utc)
+        frames = [{"time": datetime.fromtimestamp(tick, timezone.utc).isoformat(), "rides": []}
+                  for tick in range(600, 1800, 300)]
+        with patch("ml.run.predict", return_value={"snapshots": frames, "as_of": now.isoformat()}):
+            live = service.forecast(park, key, None, now)
+        self.assertEqual([frame["timestamp"] for frame in live["snapshots"]], [600, 1500])
+        service.day.return_value = (key, date(2026, 11, 28), day)
+        service.store.issued.return_value = {**live, "snapshots": [{"timestamp": t} for t in (600, 900, 1500)]}
+        saved = service.forecast(park, key, None, now)
+        self.assertEqual([frame["timestamp"] for frame in saved["snapshots"]], [600, 1500])
+
+    def test_missed_reopening_uses_only_the_new_sessions_readings(self):
+        day = {"rides": [{"id": "a"}, {"id": "b"}], "timestamps": [300, 600, 1500, 1800],
+               "expected_timestamps": [300, 600, 1200, 1500, 1800, 2100],
+               "tokens": [[1, 2], [1, 2], [9, MISSING], [8, DOWN]]}
+        repaired = interpolate_forecast_day(day)
+        self.assertEqual(repaired["tokens"][2:4], [[9, DOWN], [9, DOWN]])
+        self.assertEqual(repaired["interpolated_ticks"]["1200"], [1500, 1800])
+        self.assertEqual(legal_starts(day, ["a", "b"]), [600, 2100])
+        self.assertEqual(legal_starts(day, ["a"]), [600, 1800, 2100])
+        self.assertIs(interpolate_day(day), day)
+
+    def test_legacy_replay_uses_recorded_timestamps_when_no_separate_schedule_exists(self):
+        day = {"rides": [{"id": "a"}], "timestamps": [300, 600, 900], "tokens": [[1], [2], [3]]}
+        starts = legal_starts(day, ["a"])
+        self.assertEqual(ForecastService.default_start(day, starts, False, None), 900)
+
     def test_manager_reads_publication_status_in_one_batch(self):
         db = Mock(project="forecast-project")
         timestamp = datetime(2026, 11, 27, 18, tzinfo=timezone.utc)

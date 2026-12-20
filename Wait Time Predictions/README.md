@@ -8,6 +8,10 @@ The forecast service caches recent results in memory. Firestore keeps the first 
 
 For forecasts and map display, missing opening slots use the first recorded wait or status in the same operating session. For example, if the 8:00 reading is missing and the first reading arrives at 8:05, the earliest forecast starts at 8:10. The four-slot daily limit for missing snapshots includes opening gaps. Individual rides can also use their first reading after up to four missing opening slots. The app marks estimated snapshots as interpolated. Replays require the source readings to precede the forecast start. This opening repair leaves the archive, event schedules and training data unchanged.
 
+After a scheduled break, the same opening rules apply again. A reading from the earlier session cannot fill the reopening gap. The mobile API omits predictions during scheduled breaks, and the local map shows those gaps on the timeline. Forecasts can start once the preceding five-minute slot is in the same operating session and the required history is available.
+
+If a Firestore write fails, the running service keeps the first live forecast in memory and retries on the next live request for that park and operating day. A restart clears pending retries. If a coordinate refresh fails, the service keeps the last good coordinates and retries on a request after one minute.
+
 ### Model publication
 
 Install `requirements-model.txt` in the same Python environment you use to run the lab. On Windows with an uv-managed virtual environment, run `uv pip install --python .venv/Scripts/python.exe -r requirements-model.txt` from this directory. Use Application Default Credentials with Firestore write access, then publish a saved run from **iOS Models** or from the Data & models workshop. Publishing uses that run's best validation checkpoint. A run trained with validation disabled has its final checkpoint as its only publishable artifact. The lab runs a CPU sample forecast and verifies the chunks uploaded to Firestore before updating the park's single active iOS model.

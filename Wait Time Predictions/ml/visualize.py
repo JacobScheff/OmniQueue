@@ -7,7 +7,6 @@ The browser provides day/start controls, a five-minute timeline, and map overlay
 import argparse
 import json
 import logging
-import math
 import pickle
 import sys
 import threading
@@ -26,7 +25,7 @@ if __package__ in (None, ""):
 
 from ml import config
 from ml.attractions import is_excluded, modeling_day
-from ml.parks import PARKS, get_park
+from ml.parks import PARKS, attraction_locations, get_park
 from ml.data import (
     CLOSED, DOWN, MISSING, OVERFLOW, REFURBISHMENT,
     TICK_SECONDS, TOKEN_LABELS, UNKNOWN, WAIT_STEP, interpolate_forecast_day, load_dataset,
@@ -39,8 +38,8 @@ logger = logging.getLogger(__name__)
 
 
 def load_locations(path, refresh=False, park="disneyland"):
-    park = get_park(park)
     """Cache public attraction coordinates separately from the wait archive."""
+    park = get_park(park)
     cached = {}
     if path.exists():
         try:
@@ -56,19 +55,9 @@ def load_locations(path, refresh=False, park="disneyland"):
                              headers={"User-Agent": "OmniQueueVisualizer/1.0"})
         response.raise_for_status()
         payload = response.json()
-        if payload.get("id") != park.id:
+        if not isinstance(payload, dict) or payload.get("id") != park.id:
             raise ValueError("The location catalog belongs to a different park")
-        locations = {}
-        for entity in payload["children"]:
-            point = entity.get("location") or {}
-            lat, lon = point.get("latitude"), point.get("longitude")
-            if (entity.get("entityType") == "ATTRACTION"
-                    and isinstance(lat, (int, float)) and isinstance(lon, (int, float))
-                    and math.isfinite(lat) and math.isfinite(lon)
-                    and abs(lat - park.latitude) < .06 and abs(lon - park.longitude) < .06):
-                locations[entity["id"]] = {"latitude": lat, "longitude": lon}
-        if not locations:
-            raise ValueError("The attraction catalog contains no park coordinates")
+        locations = attraction_locations(park, payload["children"])
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(locations, indent=2) + "\n", encoding="utf-8")
         return locations, ""
@@ -219,8 +208,10 @@ class Visualizer:
     def start_forecast(self, key, start_time):
         day, expected = self.day(key)
         cutoff = park_timestamp(key, start_time, expected[0], self.park.tz)
-        if cutoff <= expected[0] or cutoff > expected[-1] + TICK_SECONDS:
-            raise ValueError("Start predictions after opening and no later than closing")
+        if cutoff <= expected[0] or cutoff > expected[-1]:
+            raise ValueError("Start predictions after opening and before closing")
+        if cutoff not in expected or cutoff - TICK_SECONDS not in expected:
+            raise ValueError("Choose a time at least five minutes into an operating session")
         checkpoint_path = self.settings.CHECKPOINT
         if not checkpoint_path.exists():
             raise ValueError("No trained checkpoint. Run python ml/train.py first. Recorded waits remain available.")

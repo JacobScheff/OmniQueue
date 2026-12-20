@@ -57,7 +57,7 @@ class DatasetTests(unittest.TestCase):
         park_timezone = ZoneInfo("America/New_York")
         early = {"type": "OPERATING", "openingTime": "2025-12-01T09:00:00-05:00",
                  "closingTime": "2025-12-01T19:00:00-05:00"}
-        for hour in ("00", "01"):
+        for hour in ("00", "01", "02"):
             with self.subTest(hour=hour):
                 late = {"type": "OPERATING", "openingTime": "2025-12-31T08:00:00-05:00",
                         "closingTime": f"2025-12-31T{hour}:00:00-05:00"}
@@ -181,6 +181,17 @@ class DatasetTests(unittest.TestCase):
         self.assertIs(interpolate_day(refreshed), refreshed)
         with self.assertRaisesRegex(ValueError, "Missing 3"):
             validate_day(refreshed, before=ticks[9])
+
+    def test_conflicting_bucket_does_not_leave_phantom_rides_or_show_schedule(self):
+        bad, catalogs = sample(300, [attraction("phantom")])
+        bad["event_schedule"] = {"known_at": 300, "events": []}
+        good, catalog = sample(600, [attraction("real")])
+        catalogs.update(catalog)
+        day = collect_day([300, 600], [bad, bad, good], catalogs.__getitem__)
+        self.assertEqual(day["timestamps"], [600])
+        self.assertEqual(day["rides"], [{"id": "real", "name": "real"}])
+        self.assertEqual(day["tokens"], [[2]])
+        self.assertNotIn("event_schedule", day)
 
     def test_empty_day_has_no_interpolation_endpoints(self):
         day = {"timestamps": [], "expected_timestamps": [0, 300], "tokens": []}

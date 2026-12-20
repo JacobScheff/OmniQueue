@@ -348,7 +348,7 @@ function updatePresets() {
   for (const button of document.querySelectorAll("[data-start]")) {
     let valid = false;
     if (state.day && state.meta.checkpoint_available) {
-      try { valid = resolveClock(button.dataset.start) > state.day.timestamps[0]; } catch { /* Outside this day's schedule. */ }
+      try { valid = scheduledStart(resolveClock(button.dataset.start)); } catch { /* Outside this day's schedule. */ }
     }
     button.disabled = !valid;
     button.classList.toggle("active", button.dataset.start === $("start").value);
@@ -561,10 +561,11 @@ function selectLayer(name) {
 }
 
 function frameAt(tick) {
+  if (!state.day.expectedSet.has(tick)) return {timestamp: tick, source: "break", rides: []};
   if (tick >= state.cutoff) return state.predicted.get(tick) || {timestamp: tick, source: "predicted", rides: [], pending: true};
   const observed = state.observed.get(tick);
   if (observed && (!observed.endpoints || observed.endpoints[1] < state.cutoff)) return observed;
-  return {timestamp: tick, source: state.day.expectedSet.has(tick) ? "missing" : "break", rides: []};
+  return {timestamp: tick, source: "missing", rides: []};
 }
 
 function currentFrame() {
@@ -597,9 +598,14 @@ function setIndex(index) {
   render();
 }
 
+function scheduledStart(tick) {
+  return state.day.expectedSet.has(tick) && state.day.expectedSet.has(tick - 300);
+}
+
 function prepareStart() {
   const cutoff = resolveClock($("start").value);
   if (cutoff <= state.day.timestamps[0]) throw new Error("Predictions need at least one earlier observation. Choose a start after park opening.");
+  if (!scheduledStart(cutoff)) throw new Error("Choose a time at least five minutes into an operating session.");
   $("start").value = clockInput(cutoff);
   state.cutoff = cutoff;
   state.predicted.clear();
@@ -683,9 +689,10 @@ async function loadDay(key) {
       prepareStart();
     } catch {
       const latest = day.latest_observation;
-      const fallback = day.timestamps.find(tick => latest !== null && tick > latest) || day.timestamps[Math.min(48, day.timestamps.length - 1)];
-      $("start").value = clockInput(fallback);
-      if (day.timestamps.length > 1) prepareStart();
+      const candidates = day.expected_timestamps.filter(scheduledStart);
+      const fallback = candidates.find(tick => latest != null && tick === latest + 300)
+        ?? candidates[47] ?? candidates.at(-1);
+      $("start").value = clockInput(fallback ?? day.timestamps[0]);
     }
     if (!state.meta.checkpoint_available) {
       state.cutoff = Infinity;
