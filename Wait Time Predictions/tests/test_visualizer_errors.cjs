@@ -9,14 +9,15 @@ function visualizer() {
   const elements = new Map();
   const element = (tagName = "div") => ({
     tagName, attributes: {},
-    children: [], value: "", scrollTop: 0, style: {}, html: "",
+    children: [], value: "", scrollTop: 0, style: {setProperty() {}}, html: "",
+    classList: {toggle() {}, remove() {}},
     listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; },
     setAttribute(name, value) { this.attributes[name] = value; },
     append(...children) { this.children.push(...children); },
     replaceChildren() { this.children = []; },
     insertAdjacentHTML(position, html) { this.html += html; },
   });
-  const context = vm.createContext({Intl, Date, Map, Set, document: {
+  const context = vm.createContext({Intl, Date, Map, Set, AbortController, TextDecoderStream, document: {
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, element());
       return elements.get(id);
@@ -29,9 +30,13 @@ function visualizer() {
   vm.runInContext(source.replace(/\ninit\(\);\s*$/, "\n"), context);
   const ui = vm.runInContext("({state, predictionError, errorBadge, renderList, renderMarkers, renderDetail, drawSparkline})", context);
   ui.state.meta = {locations: {}};
-  ui.state.day = {timestamps: [100]};
+  ui.state.day = operatingDay([100]);
   ui.state.observed.set(100, {source: "observed", rides: []});
   return {...ui, context, elements};
+}
+
+function operatingDay(timestamps) {
+  return {timestamps, expectedSet: new Set(timestamps)};
 }
 
 test("all-park live refresh submits one action and displays global progress", async () => {
@@ -162,7 +167,7 @@ test("unavailable forecasts show status and probabilities without numeric wait r
 
 test("forecast charts overlay recorded waits by timestamp and ride on a shared vertical scale", () => {
   const ui = visualizer();
-  ui.state.day = {timestamps: [100, 400, 700, 1000]};
+  ui.state.day = operatingDay([100, 400, 700, 1000]);
   ui.state.cutoff = 400;
   ui.state.observed.set(100, {source: "observed", rides: [ride(5)]});
   ui.state.observed.set(400, {source: "observed", rides: [ride(200, "OPERATING", "other"), ride(0)]});
@@ -189,7 +194,7 @@ test("forecast charts overlay recorded waits by timestamp and ride on a shared v
 test("recorded overlays preserve gaps for statuses, interpolation, missing ticks and overflow", () => {
   const ui = visualizer();
   ui.state.cutoff = 100;
-  ui.state.day = {timestamps: [100, 400, 700, 1000, 1300, 1600, 1900, 2500]};
+  ui.state.day = operatingDay([100, 400, 700, 1000, 1300, 1600, 1900, 2500]);
   const actuals = [
     ride(0), ride(null, "DOWN"), ride(null, "UNKNOWN"), ride(25),
     null, ride("300+"), ride(5), ride(10),
@@ -209,7 +214,7 @@ test("recorded overlays preserve gaps for statuses, interpolation, missing ticks
 test("live and pending forecasts show no recorded overlay and redraws clear previous comparisons", () => {
   const ui = visualizer();
   ui.state.cutoff = 400;
-  ui.state.day = {timestamps: [100, 400, 700]};
+  ui.state.day = operatingDay([100, 400, 700]);
   ui.state.observed.set(100, {source: "observed", rides: [ride(5)]});
   ui.state.observed.set(400, {source: "observed", rides: [ride(10)]});
   ui.state.predicted.set(400, {timestamp: 400, source: "predicted", rides: [ride(20)]});
@@ -220,4 +225,77 @@ test("live and pending forecasts show no recorded overlay and redraws clear prev
   assert.ok(ui.elements.get("sparkline").children.every(node => node.attributes["data-series"] !== "actual"));
   assert.ok(ui.elements.get("sparkline").children.every(node => node.textContent !== "Recorded"));
   assert.doesNotMatch(ui.elements.get("sparkline").attributes["aria-label"], /overlay|translucent/);
+});
+
+test("replay scrubs cached starts and plays across gaps without moving the map or changing rides", async () => {
+  const {state, elements, context} = visualizer();
+  const ticks = [0, 300, 600, 900];
+  state.meta = {locations: {}, timezone: "America/Los_Angeles", checkpoint_available: true};
+  state.day = {...operatingDay(ticks), rides: [ride(10)], date: "1969-12-31"};
+  state.park = "disneyland";
+  state.index = 3;
+  state.selected = "a";
+  state.observed = new Map(ticks.map(timestamp => [timestamp, {source: "observed", timestamp, rides: [ride(10)]}]));
+  const row = wait => [["OPERATING", wait, 5, 80, .01, .02]];
+  const records = [
+    {starts: [300, 900], rides: [{id: "a", name: "Ride A"}]},
+    {start: 300, rows: [row(30), row(40), row(65)]},
+    {start: 900, rows: [row(15)]},
+  ];
+  let requests = 0, next;
+  context.fetch = async (url, options) => {
+    requests++;
+    assert.equal(url, "/api/replay?park=disneyland");
+    assert.deepEqual(JSON.parse(options.body), {date: state.day.date});
+    const data = records.map(record => JSON.stringify(record) + "\n").join("");
+    return new Response(new ReadableStream({start(stream) {
+      for (const part of [data.slice(0, 11), data.slice(11)]) stream.enqueue(new TextEncoder().encode(part));
+      stream.close();
+    }}));
+  };
+  context.setInterval = fn => { next = fn; return 1; };
+  context.clearInterval = () => { next = null; };
+  const get = id => elements.get(id);
+  await get("precompute").listeners.click();
+  assert.equal(get("slider-mode").value, "start", get("forecast-note").textContent);
+  assert.equal(get("timeline").max, 1);
+  assert.equal(state.cutoff, 300);
+  assert.equal(state.predicted.get(900).rides[0].wait, 65);
+  const marker = () => get("sparkline").children.find(n => n.attributes["data-series"] === "start").attributes.x1;
+  const x = marker();
+  get("timeline").value = "1";
+  get("timeline").listeners.input();
+  assert.equal(state.cutoff, 900);
+  assert.ok(marker() > x);
+  assert.ok(get("sparkline").children.some(node => node.textContent === 65));
+  assert.equal(state.predicted.get(900).rides[0].wait, 15);
+  assert.equal(state.predicted.has(300), false);
+  get("back").listeners.click();
+  assert.equal(state.cutoff, 300);
+  get("play").listeners.click();
+  next();
+  assert.equal(state.cutoff, 900);
+  assert.equal(state.index, 3);
+  assert.equal(state.selected, "a");
+  get("slider-mode").value = "map";
+  get("slider-mode").listeners.change();
+  assert.equal(next, null);
+  assert.equal(get("timeline").max, 3);
+  get("back").listeners.click();
+  assert.equal(state.index, 2);
+  assert.equal(state.cutoff, 900);
+  assert.equal(requests, 1);
+});
+
+test("a partial stream leaves the map usable and allows retry", async () => {
+  const {state, elements, context} = visualizer();
+  state.meta.checkpoint_available = true;
+  state.day.date = "2026-11-01";
+  context.fetch = async () => new Response('{"starts":[300,600],"rides":[]}\n{"start":300,"rows":[]}\n');
+  await elements.get("precompute").listeners.click();
+  assert.equal(state.replay, null);
+  assert.equal(elements.get("precompute").disabled, false);
+  assert.equal(elements.get("slider-mode").disabled, true);
+  assert.equal(elements.get("generate").disabled, false);
+  assert.match(elements.get("forecast-note").textContent, /ended early/);
 });

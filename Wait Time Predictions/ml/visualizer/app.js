@@ -4,6 +4,7 @@ const panels = ["forecast", "manage", "ios"];
 const state = {
   meta: null, day: null, observed: new Map(), predicted: new Map(), index: 0,
   cutoff: Infinity, generation: 0, loading: false, forecastError: "", timer: null,
+  replay: null, scrubStarts: false,
   map: null, markers: new Map(), selected: null, sortWait: false, layers: {},
   dates: [], daysByDate: new Map(), selectedDate: null, calendarMonth: null,
   models: [], selectedModel: null, modelPreview: null, catalogPark: null, loadedPark: null, libraryGeneration: 0,
@@ -348,9 +349,12 @@ function updatePresets() {
   for (const button of document.querySelectorAll("[data-start]")) {
     let valid = false;
     if (state.day && state.meta.checkpoint_available) {
-      try { valid = scheduledStart(resolveClock(button.dataset.start)); } catch { /* Outside this day's schedule. */ }
+      try {
+        const tick = resolveClock(button.dataset.start);
+        valid = state.scrubStarts ? state.replay.forecasts.has(tick) : scheduledStart(tick);
+      } catch { /* Outside this day's schedule. */ }
     }
-    button.disabled = !valid;
+    button.disabled = !valid || Boolean(state.replay?.controller);
     button.classList.toggle("active", button.dataset.start === $("start").value);
   }
 }
@@ -593,9 +597,142 @@ function stopPlayback() {
 function setIndex(index) {
   if (!state.day) return;
   state.index = Math.max(0, Math.min(state.day.timestamps.length - 1, index));
-  $("timeline").value = state.index;
   $("view-time").value = clockInput(state.day.timestamps[state.index]);
   render();
+}
+
+function timelineTicks() {
+  return state.scrubStarts ? state.replay.starts : state.day.timestamps;
+}
+
+function timelineIndex() {
+  return state.scrubStarts ? state.replay.starts.indexOf(state.cutoff) : state.index;
+}
+
+function setTimelineIndex(index) {
+  if (!state.scrubStarts) return setIndex(index);
+  const ticks = timelineTicks();
+  showForecast(ticks[Math.max(0, Math.min(ticks.length - 1, index))]);
+}
+
+function syncReplayControls() {
+  const busy = Boolean(state.replay?.controller);
+  const ready = Boolean(state.replay && !busy);
+  const available = state.day && state.meta?.checkpoint_available;
+  $("precompute").textContent = busy ? "Stop precomputing" : ready ? `${state.replay.starts.length} starts ready` : "Precompute all starts";
+  $("precompute").disabled = !available || state.loading || ready;
+  $("slider-mode").disabled = !ready || state.loading;
+  $("slider-mode").value = state.scrubStarts ? "start" : "map";
+  $("start").disabled = !state.day || busy;
+  $("generate").disabled = !available || state.loading || busy || state.scrubStarts;
+  $("clock-label").textContent = state.scrubStarts ? "FORECAST START" : "VIEWING TIME";
+  $("timeline").setAttribute("aria-label", state.scrubStarts ? "Forecast start time" : "Current park time in five-minute steps");
+  $("back").setAttribute("aria-label", state.scrubStarts ? "Previous forecast start" : "Back five minutes");
+  $("forward").setAttribute("aria-label", state.scrubStarts ? "Next forecast start" : "Forward five minutes");
+  updatePresets();
+}
+
+function clearReplay() {
+  state.replay?.controller?.abort();
+  state.replay = null;
+  state.scrubStarts = false;
+  syncReplayControls();
+}
+
+function showForecast(start) {
+  const {rides, forecasts} = state.replay;
+  const {rows, method} = forecasts.get(start);
+  message(state.meta.location_warning);
+  $("forecast-note").classList.remove("error");
+  state.cutoff = start;
+  $("start").value = clockInput(start);
+  // Expand just the current forecast. All other starts stay compact in memory.
+  state.predicted = new Map(rows.map((row, step) => {
+    const timestamp = start + step * 300;
+    return [timestamp, {timestamp, source: "predicted", forecast_method: method,
+      rides: row.map(([status, wait, p10, p90, down_probability, closed_probability], index) =>
+        ({...rides[index], status, wait, p10, p90, down_probability, closed_probability}))}];
+  }));
+  $("forecast-note").textContent = `Forecast from ${clock(start)} · History through ${clock(start - 300)}. Select a ride to compare its graph.`;
+  $("generate-label").textContent = "Regenerate forecast";
+  updatePresets();
+  if (!state.scrubStarts) renderTimeline();
+  render();
+}
+
+function setSliderMode(scrubStarts) {
+  stopPlayback();
+  state.scrubStarts = scrubStarts;
+  syncReplayControls();
+  if (scrubStarts) {
+    const {forecasts, starts} = state.replay;
+    showForecast(forecasts.has(state.cutoff) ? state.cutoff : starts[0]);
+  } else render();
+  renderTimeline();
+}
+
+async function precompute() {
+  if (state.replay?.controller) {
+    state.replay.controller.abort();
+    return;
+  }
+  if (!state.day || !state.meta.checkpoint_available || state.loading || state.replay) return;
+  stopPlayback();
+  const controller = new AbortController();
+  const replay = {controller, forecasts: new Map(), maxima: new Map()};
+  function includeWait(id, wait) {
+    const value = wait === "300+" ? 300 : wait;
+    if (value > (replay.maxima.get(id) || 0)) replay.maxima.set(id, value);
+  }
+  for (const frame of state.observed.values()) {
+    for (const ride of frame.rides) includeWait(ride.id, ride.wait);
+  }
+  state.replay = replay;
+  syncReplayControls();
+  message(state.meta.location_warning);
+  const note = $("forecast-note");
+  note.classList.remove("error");
+  note.textContent = "Checking available forecast starts…";
+  try {
+    const response = await fetch(`/api/replay?park=${encodeURIComponent(state.park)}`, {
+      method: "POST", headers: {"Content-Type": "application/json"}, signal: controller.signal,
+      body: JSON.stringify({date: state.day.date}),
+    });
+    if (!response.ok) throw new Error((await response.json()).error || "Could not start replay.");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    while (true) {
+      const {value, done} = await reader.read();
+      if (state.replay !== replay) return;
+      if (done) break;
+      const lines = (pending + value).split("\n");
+      pending = lines.pop();
+      for (const line of lines) {
+        const record = JSON.parse(line);
+        if (record.error) throw new Error(record.error);
+        if (record.starts) {
+          replay.starts = record.starts;
+          replay.rides = record.rides;
+        } else {
+          replay.forecasts.set(record.start, record);
+          for (const row of record.rows) row.forEach(([, wait], index) => includeWait(replay.rides[index].id, wait));
+        }
+        note.textContent = `Precomputing forecasts · ${replay.forecasts.size} of ${replay.starts.length} starts`;
+      }
+    }
+    if (!replay.starts?.length || !replay.starts.every(tick => replay.forecasts.has(tick))) {
+      throw new Error("The forecast stream ended early. Try precomputing again.");
+    }
+    replay.controller = null;
+    state.forecastError = "";
+    setSliderMode(true);
+  } catch (error) {
+    if (state.replay !== replay) return;
+    const stopped = controller.signal.aborted;
+    clearReplay();
+    note.classList.toggle("error", !stopped);
+    note.textContent = stopped ? "Precomputation stopped." : error.message;
+  }
 }
 
 function scheduledStart(tick) {
@@ -648,6 +785,9 @@ async function loadDay(key) {
   stopPlayback();
   for (const id of ["start", "view-time", "timeline", "play", "back", "forward"]) $(id).disabled = true;
   state.day = null;
+  clearReplay();
+  $("forecast-note").classList.remove("error");
+  $("forecast-note").textContent = "Uses saved observations before the start time.";
   state.observed.clear();
   state.predicted.clear();
   for (const marker of state.markers.values()) if (state.map) state.map.removeLayer(marker);
@@ -672,7 +812,6 @@ async function loadDay(key) {
     state.forecastError = "";
     state.cutoff = Infinity;
     if (!day.timestamps.length) throw new Error("This day has no scheduled ticks to display.");
-    $("timeline").max = day.timestamps.length - 1;
     for (const id of ["start", "view-time", "timeline", "play", "back", "forward"]) $(id).disabled = false;
     const zone = new Intl.DateTimeFormat("en-US", {timeZone: state.meta.timezone, timeZoneName: "short"})
       .formatToParts(new Date(day.timestamps[0] * 1000)).find(part => part.type === "timeZoneName").value;
@@ -705,8 +844,7 @@ async function loadDay(key) {
     const selectedTime = day.timestamps.find(tick => clockInput(tick) === $("start").value);
     setIndex(Math.max(0, day.timestamps.indexOf(selectedTime ?? day.latest_observation)));
     restoreRecordedFrame();
-    updatePresets();
-    $("generate").disabled = !state.meta.checkpoint_available;
+    syncReplayControls();
     $("generate-label").textContent = "Generate forecast";
     renderTimeline();
   } catch (error) {
@@ -723,7 +861,7 @@ async function generate() {
   catch (error) { message(error.message, true); return; }
   const generation = ++state.generation;
   state.loading = true;
-  $("generate").disabled = true;
+  syncReplayControls();
   $("generate-label").textContent = "Generating forecast…";
   $("forecast-note").classList.remove("error");
   $("forecast-note").textContent = `Generating predictions from ${clock(cutoff)}…`;
@@ -762,7 +900,7 @@ async function generate() {
   } finally {
     if (generation === state.generation) {
       state.loading = false;
-      $("generate").disabled = false;
+      syncReplayControls();
       $("generate-label").textContent = state.predicted.size ? "Regenerate forecast" : "Generate forecast";
     }
   }
@@ -808,13 +946,17 @@ function render() {
   if (!state.day) return;
   const tick = state.day.timestamps[state.index];
   const frame = currentFrame();
-  $("clock").textContent = clock(tick);
-  $("timeline").setAttribute("aria-valuetext", `${clock(tick)}, ${frame.pending ? "prediction unavailable" : sourceNames[frame.source]}`);
-  const localDay = new Intl.DateTimeFormat("en-CA", {timeZone: state.meta.timezone, year: "numeric", month: "2-digit", day: "2-digit"}).format(new Date(tick * 1000));
+  const cursor = state.scrubStarts ? state.cutoff : tick;
+  $("clock").textContent = clock(cursor);
+  $("timeline").value = timelineIndex();
+  $("timeline").setAttribute("aria-valuetext", state.scrubStarts ? `Forecast from ${clock(cursor)}`
+    : `${clock(tick)}, ${frame.pending ? "prediction unavailable" : sourceNames[frame.source]}`);
+  const localDay = new Intl.DateTimeFormat("en-CA", {timeZone: state.meta.timezone, year: "numeric", month: "2-digit", day: "2-digit"}).format(new Date(cursor * 1000));
   $("day-offset").textContent = localDay !== state.day.date ? "+1 day" : "";
   $("source").className = `source ${frame.source}`;
   $("source").textContent = frame.pending ? (state.loading ? "Preparing prediction" : "Prediction unavailable") : sourceNames[frame.source];
-  $("source-note").textContent = frame.pending ? (state.forecastError ? "Adjust the prediction start to resolve the error." : "Generate a forecast to explore this time.")
+  $("source-note").textContent = state.scrubStarts ? `Map at ${clock(tick)} · ${timelineIndex() + 1} of ${timelineTicks().length} starts`
+    : frame.pending ? (state.forecastError ? "Adjust the prediction start to resolve the error." : "Generate a forecast to explore this time.")
     : frame.source === "predicted" ? (frame.forecast_method === "direct_probabilities"
       ? "Stable availability · median wait when operating" : `${state.meta.samples} paths · median wait when operating`)
     : frame.source === "interpolated" && tick < frame.endpoints[0] ? "Estimated from the first available readings"
@@ -827,8 +969,9 @@ function render() {
   renderList(rides, frame);
   renderMarkers(rides, frame);
   if (state.selected) renderDetail(rides.find(ride => ride.id === state.selected), frame);
-  $("back").disabled = state.index === 0;
-  $("forward").disabled = state.index === state.day.timestamps.length - 1;
+  $("back").disabled = timelineIndex() === 0;
+  $("forward").disabled = timelineIndex() === timelineTicks().length - 1;
+  $("play").disabled = timelineTicks().length < 2;
 }
 
 function renderList(rides, frame) {
@@ -938,7 +1081,8 @@ function drawSparkline(id) {
     return {tick, index, source: frame.source, actual: actualValue,
       value: ride?.wait === "300+" ? 300 : typeof ride?.wait === "number" ? ride.wait : null};
   });
-  const max = Math.max(30, ...points.flatMap(point => [point.value || 0, point.actual || 0]));
+  const max = Math.max(30, state.scrubStarts ? state.replay.maxima.get(id) || 0 : 0,
+    ...points.flatMap(point => [point.value || 0, point.actual || 0]));
   const x = index => 25 + index / Math.max(1, points.length - 1) * 292;
   const y = value => 78 - value / max * 64;
   function element(name, attributes, text) {
@@ -981,27 +1125,36 @@ function drawSparkline(id) {
   svg.setAttribute("aria-label", hasActual
     ? "Wait times across the selected day, with a translucent recorded curve over the forecast"
     : "Wait times across the selected day");
-  element("line", {x1: x(state.index), y1: 7, x2: x(state.index), y2: 83, stroke: "#183a33", "stroke-width": 1, opacity: .5});
+  if (state.scrubStarts) {
+    const startX = x(state.day.timestamps.indexOf(state.cutoff));
+    element("line", {x1: startX, y1: 12, x2: startX, y2: 83, stroke: "#7750c7", "stroke-width": 1.2, "data-series": "start"});
+    element("text", {x: 25, y: 8, fill: "#7750c7", "font-size": 8}, `From ${clock(state.cutoff)}`);
+  } else {
+    element("line", {x1: x(state.index), y1: 7, x2: x(state.index), y2: 83, stroke: "#183a33", "stroke-width": 1, opacity: .5});
+  }
   $("spark-start").textContent = clock(state.day.timestamps[0]);
   $("spark-end").textContent = clock(state.day.timestamps.at(-1));
 }
 
 function renderTimeline() {
-  const ticks = state.day.timestamps;
+  const ticks = timelineTicks();
+  $("timeline").max = ticks.length - 1;
+  $("timeline").value = timelineIndex();
   const colors = {observed: "#6db29d", interpolated: "#d9b36f", predicted: "#bb9fe5", missing: "#e1e5de", break: "#f1f2ee"};
   const stops = ticks.flatMap((tick, index) => {
-    const color = colors[frameAt(tick).source];
+    const color = state.scrubStarts ? colors.predicted : colors[frameAt(tick).source];
     return [`${color} ${index / ticks.length * 100}%`, `${color} ${(index + 1) / ticks.length * 100}%`];
   });
   $("timeline").style.setProperty("--track", `linear-gradient(to right,${stops.join(",")})`);
   const fraction = (state.cutoff - ticks[0]) / Math.max(300, ticks.at(-1) - ticks[0]);
-  $("boundary").hidden = !Number.isFinite(fraction) || fraction < 0 || fraction > 1;
+  $("boundary").hidden = state.scrubStarts || !Number.isFinite(fraction) || fraction < 0 || fraction > 1;
   $("boundary").style.left = `${fraction * 100}%`;
   $("boundary-label").style.transform = fraction > .9 ? "translateX(-35%)" : fraction < .1 ? "translateX(35%)" : "";
   $("boundary-label").textContent = `Forecast ${clock(state.cutoff === Infinity ? ticks.at(-1) : state.cutoff)}`;
   $("timeline-labels").replaceChildren();
-  for (let index = 0; index <= 4; index++) {
-    const tick = ticks[Math.round(index * (ticks.length - 1) / 4)];
+  const count = Math.min(5, ticks.length);
+  for (let index = 0; index < count; index++) {
+    const tick = ticks[Math.round(index * (ticks.length - 1) / Math.max(1, count - 1))];
     const label = document.createElement("span"); label.textContent = clock(tick); $("timeline-labels").append(label);
   }
 }
@@ -1036,19 +1189,29 @@ function startChanged() {
   if (!state.day) return;
   ++state.generation;
   state.loading = false;
+  syncReplayControls();
+  if (state.replay && !state.replay.controller) {
+    stopPlayback();
+    let tick;
+    try { tick = resolveClock($("start").value); } catch { /* Not a cached start. */ }
+    if (state.replay.forecasts.has(tick)) return showForecast(tick);
+    if (state.scrubStarts) {
+      $("start").value = clockInput(state.cutoff);
+      message("This time has no cached forecast. Choose a start on the slider.", true);
+      return;
+    }
+  }
   restoreRecordedFrame();
-  $("generate").disabled = !state.meta.checkpoint_available;
   $("generate-label").textContent = "Generate forecast";
   $("forecast-note").classList.remove("error");
   $("forecast-note").textContent = "Uses saved observations before the start time.";
-  updatePresets();
-  renderTimeline();
-  render();
 }
 for (const button of document.querySelectorAll("[data-start]")) {
   button.addEventListener("click", () => { $("start").value = button.dataset.start; startChanged(); });
 }
 $("generate").addEventListener("click", generate);
+$("precompute").addEventListener("click", precompute);
+$("slider-mode").addEventListener("change", () => setSliderMode($("slider-mode").value === "start"));
 $("start").addEventListener("change", startChanged);
 $("review-model").addEventListener("click", () => { setPanel("manage"); $("training-setup").open = true; $("run-name").focus(); });
 $("view-time").addEventListener("change", () => {
@@ -1056,17 +1219,17 @@ $("view-time").addEventListener("change", () => {
   try { setIndex(state.day.timestamps.indexOf(resolveClock($("view-time").value))); }
   catch (error) { message(error.message, true); $("view-time").value = clockInput(state.day.timestamps[state.index]); }
 });
-$("timeline").addEventListener("input", () => { stopPlayback(); setIndex(Number($("timeline").value)); });
-$("back").addEventListener("click", () => { stopPlayback(); setIndex(state.index - 1); });
-$("forward").addEventListener("click", () => { stopPlayback(); setIndex(state.index + 1); });
+$("timeline").addEventListener("input", () => { stopPlayback(); setTimelineIndex(Number($("timeline").value)); });
+$("back").addEventListener("click", () => { stopPlayback(); setTimelineIndex(timelineIndex() - 1); });
+$("forward").addEventListener("click", () => { stopPlayback(); setTimelineIndex(timelineIndex() + 1); });
 $("play").addEventListener("click", () => {
   if (state.timer) return stopPlayback();
-  if (state.index === state.day.timestamps.length - 1) setIndex(0);
+  if (timelineIndex() === timelineTicks().length - 1) setTimelineIndex(0);
   $("play").textContent = "Ⅱ";
   $("play").setAttribute("aria-label", "Pause timeline");
   state.timer = setInterval(() => {
-    if (state.index >= state.day.timestamps.length - 1) return stopPlayback();
-    setIndex(state.index + 1);
+    if (timelineIndex() >= timelineTicks().length - 1) return stopPlayback();
+    setTimelineIndex(timelineIndex() + 1);
   }, 700);
 });
 $("search").addEventListener("input", render);
@@ -1085,6 +1248,7 @@ async function reloadPark() {
   ++state.generation;
   stopPlayback();
   state.day = null;
+  clearReplay();
   state.meta = null;
   state.dates = [];
   state.daysByDate.clear();

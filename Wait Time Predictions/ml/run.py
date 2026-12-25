@@ -4,6 +4,7 @@ import argparse
 import math
 import sys
 from bisect import bisect_left
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from ml.data import (
     WAIT_STEP, align_day, expected_ticks, history_from_json, interpolate_forecast_day, load_dataset, time_features, validate_day,
 )
 from ml.model import build_model, select_device
+from ml.parks import Park, get_park
 from ml.availability import decode_availability, wait_quantiles
 from ml.events import event_slots, load_calendar, with_schedule
 
@@ -147,7 +149,19 @@ def forecast_boundary(day, opening_date, start_time, park_timezone=PARK_TIMEZONE
     return count, cutoff
 
 
-def predict(settings=config, target_time=None, *, print_output=True, day_override=None, start_timestamp=None):
+@dataclass
+class PredictionContext:
+    model: torch.nn.Module
+    device: torch.device
+    park: Park
+    rides: list
+    day: dict
+    key: str
+    schedule: dict | None
+
+
+def prepare_prediction(settings, day_override=None):
+    """Load the model and day once, even when replaying many forecast starts."""
     if (settings.STEPS is not None and settings.STEPS < 1) or settings.SAMPLES < 1 or settings.TEMPERATURE <= 0:
         raise ValueError("Steps, samples, and temperature must be positive")
     torch.manual_seed(settings.SEED)
@@ -155,7 +169,6 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
     checkpoint = torch.load(settings.CHECKPOINT, map_location=device, weights_only=True)
     if checkpoint.get("version") != 1 or checkpoint["token_labels"] != TOKEN_LABELS:
         raise ValueError("Unsupported checkpoint or token vocabulary")
-    from ml.parks import get_park
     park = get_park(getattr(settings, "PARK", checkpoint["park_id"]))
     park_timezone = park.tz
     if checkpoint["park_id"] != park.id:
@@ -189,13 +202,25 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
             raise ValueError(f"Dataset has no cached day for {key}. Run data.py to fetch it.")
         day = available[key]
     day = interpolate_forecast_day(modeling_day(day, {ride["id"] for ride in checkpoint["rides"]}))
+    calendar = load_calendar(getattr(settings, "DATASET", None), park.id, model.architecture)
+    return PredictionContext(model, device, park, checkpoint["rides"], day, key, calendar.get(key))
+
+
+def predict(settings=config, target_time=None, *, print_output=True, day_override=None, start_timestamp=None):
+    context = prepare_prediction(settings, day_override)
+    return predict_from(context, settings, target_time, print_output=print_output, start_timestamp=start_timestamp)
+
+
+def predict_from(context, settings, target_time=None, *, print_output=False, start_timestamp=None):
+    model, device, park = context.model, context.device, context.park
+    day, key, park_timezone = context.day, context.key, park.tz
     count, cutoff = forecast_boundary(day, key, settings.PREDICT_START_TIME, park_timezone,
                                       start_timestamp=start_timestamp)
     timestamps = day["timestamps"][:count]
     # Later observations supply the replay's end time, while history contains
     # only the tokens available before the forecast starts.
     history_day = {**day, "timestamps": timestamps, "tokens": day["tokens"][:count]}
-    tokens = align_day(history_day, checkpoint["rides"])
+    tokens = align_day(history_day, context.rides)
     steps = settings.STEPS
     if target_time is not None:
         target = park_timestamp(key, target_time, day["timestamps"][0], park_timezone)
@@ -209,20 +234,19 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
         if steps <= 0:
             steps = 24
     future = [cutoff + TICK_SECONDS * step for step in range(steps)]
-    calendar = load_calendar(getattr(settings, "DATASET", None), park.id, model.architecture)
-    slots = event_slots(with_schedule(history_day, calendar.get(key)), model.architecture)
+    slots = event_slots(with_schedule(history_day, context.schedule), model.architecture)
     features = torch.tensor(time_features(timestamps[1:] + future, park_timezone, events=slots),
                             dtype=torch.float32, device=device)
     direct = hasattr(model, "forecast_probabilities")
     if direct:
         probabilities = model.forecast_probabilities(tokens.to(device), features, steps=steps,
                                                      temperature=settings.TEMPERATURE, history_timestamps=timestamps)
-        snapshots = summarize_probabilities(probabilities, checkpoint["rides"], future, tokens[-1])
+        snapshots = summarize_probabilities(probabilities, context.rides, future, tokens[-1])
     else:
         paths = model.forecast(tokens.to(device), features,
                                steps=steps, samples=settings.SAMPLES, temperature=settings.TEMPERATURE,
                                history_timestamps=timestamps)
-        snapshots = summarize(paths, checkpoint["rides"], future)
+        snapshots = summarize(paths, context.rides, future)
     if target_time is not None:
         # Decode the entire prefix before slicing: hysteresis at the requested
         # tick must match the same tick on the complete map timeline.

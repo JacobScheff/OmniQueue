@@ -30,7 +30,7 @@ from ml.data import (
     CLOSED, DOWN, MISSING, OVERFLOW, REFURBISHMENT,
     TICK_SECONDS, TOKEN_LABELS, UNKNOWN, WAIT_STEP, interpolate_forecast_day, load_dataset,
 )
-from ml.run import park_timestamp, predict
+from ml.run import forecast_boundary, park_timestamp, predict, predict_from, prepare_prediction
 
 ASSETS = Path(__file__).with_name("visualizer")
 PARK_ID = "7340550b-c14d-4def-80bb-acdb51d49a66"
@@ -94,6 +94,7 @@ class Visualizer:
         self.jobs = OrderedDict()
         self.next_job = 0
         self.checkpoint_cache = None
+        self.closing = threading.Event()
 
     def checkpoint_status(self):
         """Check model compatibility before offering forecasts; reload after a save."""
@@ -247,6 +248,10 @@ class Visualizer:
     @staticmethod
     def forecast(settings):
         result = predict(settings, print_output=False)
+        return Visualizer.format_forecast(result)
+
+    @staticmethod
+    def format_forecast(result):
         snapshots = []
         for snapshot in result["snapshots"]:
             rides = []
@@ -265,9 +270,64 @@ class Visualizer:
                 "prediction_start": result["prediction_start"], "samples": result["samples"],
                 "forecast_method": result.get("forecast_method")}
 
+    def replay(self, key, send):
+        """Serialize replay with ordinary inference, without caching a whole day on the server."""
+        with self.lock:
+            if any(not future.done() for _, future in self.jobs.values()):
+                raise ValueError("Wait for the current forecast to finish before starting a replay.")
+            settings = SimpleNamespace(**{**vars(self.settings), "HISTORY": None, "PREDICT_DAY": key,
+                                          "PREDICT_START_TIME": None, "STEPS": None})
+            future = self.executor.submit(self._replay, settings, send)
+            self.jobs["replay"] = (None, future)
+        try:
+            future.result()
+        finally:
+            with self.lock:
+                if self.jobs.get("replay") == (None, future):
+                    del self.jobs["replay"]
+
+    def _replay(self, settings, send):
+        import torch
+
+        context = prepare_prediction(settings)
+        day = context.day
+        ticks = day.get("expected_timestamps", day["timestamps"])
+        if not ticks or ticks[-1] - ticks[0] >= 576 * TICK_SECONDS:
+            raise ValueError("Choose a scheduled operating day of up to 48 hours.")
+        starts = []
+        for previous, tick in zip(ticks, ticks[1:]):
+            if tick - previous != TICK_SECONDS:
+                continue
+            try:
+                forecast_boundary(day, context.key, None, context.park.tz, start_timestamp=tick)
+            except ValueError:
+                # Partial days and interpolations can leave individual starts without valid history.
+                continue
+            starts.append(tick)
+        if not starts or not day["rides"]:
+            raise ValueError("No forecast starts have enough usable history on this day.")
+        send({"starts": starts, "rides": context.rides})
+        # Match the RNG state just after model construction in a standalone prediction.
+        sampled = not hasattr(context.model, "forecast_probabilities")
+        if sampled:
+            rng = torch.get_rng_state()
+        for tick in starts:
+            if self.closing.is_set():
+                return
+            if sampled:
+                torch.manual_seed(settings.SEED)
+                torch.set_rng_state(rng)
+            result = self.format_forecast(predict_from(context, settings, start_timestamp=tick))
+            # Ticks are consecutive and rides follow checkpoint order. Avoid repeating
+            # names, IDs and field names for every ride at every lead and start.
+            rows = [[[ride[field] for field in ("status", "wait", "p10", "p90", "down_probability",
+                                                "closed_probability")] for ride in frame["rides"]]
+                    for frame in result["snapshots"]]
+            send({"start": tick, "method": result["forecast_method"], "rows": rows})
+
     def job_payload(self, job_id):
         with self.lock:
-            if job_id not in self.jobs:
+            if job_id == "replay" or job_id not in self.jobs:
                 raise ValueError("This forecast has expired. Generate it again.")
             future = self.jobs[job_id][1]
         if not future.done():
@@ -275,6 +335,7 @@ class Visualizer:
         return {"state": "complete", **future.result()}
 
     def close(self):
+        self.closing.set()
         self.executor.shutdown(wait=True, cancel_futures=True)
 
 
@@ -354,10 +415,26 @@ class Handler(BaseHTTPRequestHandler):
             return self.server.lab.app(query.get("park", [self.server.default_park])[0])
         return self.server.app
 
+    def stream_replay(self, app, key):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        def send(record):
+            self.wfile.write((json.dumps(record, separators=(",", ":")) + "\n").encode())
+
+        try:
+            app.replay(key, send)
+        except ConnectionError:
+            return  # The browser cancelled or changed days.
+        except Exception as error:
+            send({"error": str(error)})
+
     def do_POST(self):
         if not self.allowed():
             return
-        if urlsplit(self.path).path not in ("/api/forecast", "/api/action"):
+        if urlsplit(self.path).path not in ("/api/forecast", "/api/replay", "/api/action"):
             self.send_error(404)
             return
         try:
@@ -369,6 +446,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Expected a JSON object")
             if urlsplit(self.path).path == "/api/action":
                 self.reply(202, self.server.lab.action(payload))
+                return
+            if urlsplit(self.path).path == "/api/replay":
+                if not isinstance(payload.get("date"), str) or not payload["date"]:
+                    raise ValueError("Choose an operating day")
+                self.stream_replay(self.app_for(parse_qs(urlsplit(self.path).query)), payload["date"])
                 return
             if not all(isinstance(payload.get(k), str) for k in ("date", "start")):
                 raise ValueError("Choose a day and prediction start time")

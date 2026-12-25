@@ -3,8 +3,11 @@
 import io
 import json
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -12,8 +15,8 @@ from unittest.mock import Mock, patch
 import torch
 
 from ml.data import CLOSED, DOWN, MISSING, OVERFLOW, TOKEN_LABELS, UNKNOWN, save_dataset
-from ml.model import WaitPredictor
-from ml.visualize import PARK_ID, Visualizer, load_locations, observed_ride
+from ml.model import HorizonWaitPredictor, WaitPredictor
+from ml.visualize import Handler, PARK_ID, Visualizer, load_locations, observed_ride
 
 
 class VisualizerTests(unittest.TestCase):
@@ -149,6 +152,62 @@ class VisualizerTests(unittest.TestCase):
         result = self.result(self.app.start_forecast("2026-11-01", "08:20"))
         self.assertEqual(result["state"], "complete")
         self.assertEqual([row["timestamp"] for row in result["snapshots"]], expected[4:])
+
+    def test_replay_matches_each_independent_forecast_and_loads_once(self):
+        for direct in (False, True):
+            if direct:
+                config = {"num_rides": 1, "embedding_size": 4, "hidden_size": 8,
+                          "architecture": "ride_horizon_v3"}
+                model = HorizonWaitPredictor(**config)
+                torch.save({"version": 1, "park_id": PARK_ID, "rides": self.rides, "token_labels": TOKEN_LABELS,
+                            "model_config": config, "model_state": model.state_dict()}, self.settings.CHECKPOINT)
+            records = []
+            with patch("ml.run.torch.load", wraps=torch.load) as load:
+                self.app.replay("2026-11-01", records.append)
+                self.assertEqual(load.call_count, 1)
+            self.assertEqual(records[0], {"starts": self.ticks[1:], "rides": self.rides})
+            self.assertEqual([row["start"] for row in records[1:]], self.ticks[1:])
+            for i, record in enumerate(records[1:], 1):
+                single = self.result(self.app.start_forecast("2026-11-01", f"08:{i * 5:02}"))
+                self.assertEqual(single["forecast_method"], record["method"])
+                fields = ("status", "wait", "p10", "p90", "down_probability", "closed_probability")
+                self.assertEqual(record["rows"], [[[frame["rides"][0][key] for key in fields]]
+                                                   for frame in single["snapshots"]])
+
+    def test_replay_skips_breaks_future_interpolation_and_unobserved_history(self):
+        ticks = self.ticks + [self.ticks[-1] + step * 300 for step in (3, 4, 5, 6)]
+        self.day["expected_timestamps"] = ticks
+        self.day["timestamps"] = ticks[:2] + ticks[3:8]
+        self.day["tokens"] = [[2]] * len(self.day["timestamps"])
+        self.save()
+        records = []
+        self.app.replay("2026-11-01", records.append)
+        self.assertEqual(records[0]["starts"], [ticks[i] for i in (1, 2, 4, 5, 7, 8)])
+        self.assertEqual(len(records[-1]["rows"]), 2)
+
+    def test_disconnected_replay_releases_worker(self):
+        send = Mock(side_effect=[None, ConnectionResetError()])
+        with self.assertRaises(ConnectionResetError):
+            self.app.replay("2026-11-01", send)
+        self.assertFalse(self.app.jobs)
+        self.assertEqual(self.result(self.app.start_forecast("2026-11-01", "08:15"))["state"], "complete")
+
+    def test_replay_endpoint_streams_header_and_forecasts(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.app = self.app
+            worker = threading.Thread(target=server.handle_request)
+            worker.start()
+            client = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+            try:
+                client.request("POST", "/api/replay?park=disneyland", json.dumps({"date": "2026-11-01"}))
+                response = client.getresponse()
+                self.assertEqual(response.getheader("Content-Type"), "application/x-ndjson")
+                records = [json.loads(line) for line in response]
+                self.assertEqual(records[0]["starts"], self.ticks[1:])
+                self.assertEqual([row["start"] for row in records[1:]], self.ticks[1:])
+            finally:
+                client.close()
+                worker.join(timeout=10)
 
     def test_forecast_fails_if_interpolation_requires_a_future_endpoint(self):
         self.day["timestamps"] = [self.ticks[0], self.ticks[3], self.ticks[4], self.ticks[5]]
