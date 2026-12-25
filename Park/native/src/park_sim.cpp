@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
@@ -2075,6 +2076,121 @@ int route_one_for_test_impl(const RouteOneTestInput& input) {
 }
 
 }  // namespace detail
+
+DisruptionResult forecast_disruption(const DisruptionSnapshot& s, uint64_t seed,
+                                     double walk_decay, double wait_decay, double diversion) {
+    namespace gd = graph_data;
+    constexpr int tick = 300;
+    constexpr int end = kForecastTicks * tick;
+    struct Arrival { int sec; int size; };
+    std::array<std::vector<Arrival>, kNumRides> arrivals;
+    DisruptionResult result;
+    auto check = [](double x, double min, double max) {
+        if (!(x >= min && x <= max)) throw std::invalid_argument("Invalid disruption snapshot");
+    };
+    check(walk_decay, 1, 86400);
+    check(wait_decay, 1, 86400);
+    check(diversion, 0, 1);
+    for (int r = 0; r < kNumRides; ++r) {
+        check(s.wait_sec[r], -1, 18000);
+        check(s.prior_sec[r], -1, 18000);
+        check(s.elapsed_sec[r], 0, 1800);
+        check(s.background[r], 0, 3);
+        check(s.attraction[r], 0, 10);
+    }
+    // Only simulate the parties whose destination changed. Ordinary arrivals are
+    // identical in both branches and are integrated as service seconds below.
+    for (int src = 0; src < kNumRides; ++src) {
+        if (s.prior_sec[src] < 0 || s.wait_sec[src] >= 0) continue;
+        detail::Rng rng(seed * kNumRides + src);
+        int repair = end;
+        for (int t = 0; t < kForecastTicks; ++t) {
+            check(s.reopen_hazard[t][src], 0, 1);
+            if (rng.uniform01() < s.reopen_hazard[t][src]) {
+                repair = (t + 1) * tick;
+                break;
+            }
+        }
+        RideValues cdf{};
+        double total = 0;
+        for (int dst = 0; dst < kNumRides; ++dst) {
+            check(s.walk_sec[src][dst], -1, 86400);
+            if (s.wait_sec[dst] >= 0 && s.walk_sec[src][dst] >= 0) {
+                total += gd::kRidePopularity[dst] * s.attraction[dst] *
+                         std::exp(-s.walk_sec[src][dst] / walk_decay - s.wait_sec[dst] / wait_decay);
+            }
+            cdf[dst] = total;
+        }
+        auto redirect = [&](int depart, int size) {
+            ++result.displaced;
+            const double speed = detail::party_effective_speed(rng, size);
+            const double choice = rng.uniform01();
+            const double stay = rng.uniform01();
+            const int dst = static_cast<int>(std::upper_bound(cdf.begin(), cdf.end(), choice * total) - cdf.begin());
+            if (dst == kNumRides || stay >= diversion || depart > end) {
+                ++result.outside;
+                return;
+            }
+            const double walk = s.walk_sec[src][dst] * kBaseWalkingSpeed / std::max(.1, speed);
+            const int eta = depart + std::max(1, static_cast<int>(std::ceil(walk)));
+            // Earlier arrivals are already reflected in the observed queues.
+            if (eta > 0 && eta <= end) arrivals[dst].push_back({eta, size});
+            for (int t = 0; t < kForecastTicks; ++t) {
+                const int at = (t + 1) * tick;
+                if (depart <= at && at < eta) ++result.walking[t][dst];
+            }
+        };
+        const int onset = -static_cast<int>(s.elapsed_sec[src]);
+        const double capacity = gd::kRideCapacityPerSec[src];
+        auto party_size = [&]() {
+            return std::max(1, static_cast<int>(std::round(rng.normal(kPartySizeMean, kPartySizeStd))));
+        };
+        int queued = static_cast<int>(std::round(capacity * s.prior_sec[src]));
+        for (int depart = onset; queued > 0 && depart <= end; depart += kEvacIntervalSec) {
+            int size = std::min(queued, party_size());
+            queued -= size;
+            redirect(depart, size);
+        }
+        // Parties approaching the broken ride until it reopens.
+        const double flow = capacity * s.background[src];
+        if (flow > 0) {
+            for (double at = onset; at < repair;) {
+                int size = party_size();
+                redirect(static_cast<int>(at), size);
+                at += size / flow;
+            }
+        }
+    }
+    for (int dst = 0; dst < kNumRides; ++dst) {
+        auto& events = arrivals[dst];
+        if (events.empty()) continue;
+        std::sort(events.begin(), events.end(), [](Arrival a, Arrival b) { return a.sec < b.sec; });
+        // Snapshot both queues at the observed backlog. Service is in guests,
+        // preserving fractional seconds and excluding parties already on board.
+        detail::Ride baseline, disrupted;
+        baseline.next_board_sec = disrupted.next_board_sec = s.wait_sec[dst];
+        int last = 0;
+        auto advance = [&](int now) {
+            const double work = (now - last) * s.background[dst];
+            for (auto ride : {&baseline, &disrupted})
+                ride->next_board_sec = std::max(double(now), ride->next_board_sec + work);
+            last = now;
+        };
+        size_t i = 0;
+        for (int t = 0; t < kForecastTicks; ++t) {
+            const int at = (t + 1) * tick;
+            while (i < events.size() && events[i].sec <= at) {
+                advance(events[i].sec);
+                disrupted.next_board_sec += events[i].size / gd::kRideCapacityPerSec[dst];
+                ++i;
+            }
+            advance(at);
+            result.arrivals[t][dst] = static_cast<double>(i);
+            result.extra_wait_sec[t][dst] = disrupted.next_board_sec - baseline.next_board_sec;
+        }
+    }
+    return result;
+}
 
 int route_one_for_test(const RouteOneTestInput& input) {
     return detail::route_one_for_test_impl(input);

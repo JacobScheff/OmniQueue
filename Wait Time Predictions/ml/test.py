@@ -266,7 +266,8 @@ def _prepare_test_day(day, rides, architecture=None):
 
 
 @torch.inference_mode()
-def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=8, horizons=HORIZON_MINUTES):
+def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=8, horizons=HORIZON_MINUTES,
+                  probability_observer=None):
     """Evaluate a bounded group of independent days together.
 
     V3 and v4 encode all days in one causal, padded forward pass. Origin states are
@@ -332,6 +333,9 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
             if lead_start == 0:
                 logits[:, 0] = first_logits[start:end]
             probabilities = model.direct_probabilities(logits, outage_ages[start:end], leads).cpu()
+            if probability_observer is not None:
+                # Offline diagnostics may retain selected marginals without another model pass.
+                probability_observer(selected_rows, selected_origins, lead_start + 1, probabilities)
             prediction = decode_availability_sequence(probabilities, previous)
             prediction.masked_fill_(locked.unsqueeze(1), REFURBISHMENT)
             prediction.masked_fill_(absent.unsqueeze(1), UNKNOWN)

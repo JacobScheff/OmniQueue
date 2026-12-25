@@ -26,11 +26,13 @@ from ml.availability import decode_availability, wait_quantiles
 from ml.events import event_slots, load_calendar, with_schedule
 
 
-def summarize_probabilities(probabilities, rides, timestamps, initial_tokens):
+def summarize_probabilities(probabilities, rides, timestamps, initial_tokens, *, wait_probabilities=None):
     """Decode exact direct forecasts; keep probabilities independent of labels."""
     probabilities = probabilities.cpu()
     previous = initial_tokens.cpu()
-    quantiles = wait_quantiles(probabilities).tolist()
+    # Preserve the original availability mass exactly, including floating-point
+    # rounding, when the offline experiment redistributes numeric wait buckets.
+    quantiles = wait_quantiles(probabilities if wait_probabilities is None else wait_probabilities.cpu()).tolist()
     snapshots = []
     for step, timestamp in enumerate(timestamps):
         previous = decode_availability(probabilities[step], previous)
@@ -211,7 +213,8 @@ def predict(settings=config, target_time=None, *, print_output=True, day_overrid
     return predict_from(context, settings, target_time, print_output=print_output, start_timestamp=start_timestamp)
 
 
-def predict_from(context, settings, target_time=None, *, print_output=False, start_timestamp=None):
+def predict_from(context, settings, target_time=None, *, print_output=False, start_timestamp=None,
+                 offline_correction=None):
     model, device, park = context.model, context.device, context.park
     day, key, park_timezone = context.day, context.key, park.tz
     count, cutoff = forecast_boundary(day, key, settings.PREDICT_START_TIME, park_timezone,
@@ -241,7 +244,10 @@ def predict_from(context, settings, target_time=None, *, print_output=False, sta
     if direct:
         probabilities = model.forecast_probabilities(tokens.to(device), features, steps=steps,
                                                      temperature=settings.TEMPERATURE, history_timestamps=timestamps)
-        snapshots = summarize_probabilities(probabilities, context.rides, future, tokens[-1])
+        waits = None
+        if offline_correction is not None:
+            waits = offline_correction(park, context.rides, key, history_day, probabilities)
+        snapshots = summarize_probabilities(probabilities, context.rides, future, tokens[-1], wait_probabilities=waits)
     else:
         paths = model.forecast(tokens.to(device), features,
                                steps=steps, samples=settings.SAMPLES, temperature=settings.TEMPERATURE,

@@ -1,5 +1,7 @@
 # Wait time predictions
 
+See the [Disneyland hybrid experiment](reports/disneyland-hybrid.md) for results, local training and replay commands, or the [original feasibility study](reports/disneyland-hybrid-plan.md) for the simulator audit and proposed tests.
+
 ## iOS forecast service
 
 The iOS forecast API uses Render's Free web service and Firestore's free quota. It reads five-minute observations from the existing Vercel collector and executes the same PyTorch prediction code as the local lab. Firestore stores model checkpoints, activation metadata, and the wait history. Days sourced from the live collector can appear in the app. The paid, mixed-source, and unlabeled archive stays private for internal use.

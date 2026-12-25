@@ -45,6 +45,25 @@ py::array_t<float> vector_to_rewards(const std::vector<float>& data) {
 PYBIND11_MODULE(_park_sim, m) {
     m.doc() = "C++ discrete event simulator for OmniQueue";
 
+    py::class_<park::DisruptionSnapshot>(m, "DisruptionSnapshot")
+        .def(py::init<>())
+        .def_readwrite("wait_sec", &park::DisruptionSnapshot::wait_sec)
+        .def_readwrite("prior_sec", &park::DisruptionSnapshot::prior_sec)
+        .def_readwrite("elapsed_sec", &park::DisruptionSnapshot::elapsed_sec)
+        .def_readwrite("background", &park::DisruptionSnapshot::background)
+        .def_readwrite("attraction", &park::DisruptionSnapshot::attraction)
+        .def_readwrite("walk_sec", &park::DisruptionSnapshot::walk_sec)
+        .def_readwrite("reopen_hazard", &park::DisruptionSnapshot::reopen_hazard);
+    py::class_<park::DisruptionResult>(m, "DisruptionResult")
+        .def_readonly("extra_wait_sec", &park::DisruptionResult::extra_wait_sec)
+        .def_readonly("arrivals", &park::DisruptionResult::arrivals)
+        .def_readonly("walking", &park::DisruptionResult::walking)
+        .def_readonly("displaced", &park::DisruptionResult::displaced)
+        .def_readonly("outside", &park::DisruptionResult::outside);
+    m.def("forecast_disruption", &park::forecast_disruption, py::arg("state"), py::arg("seed"),
+          py::arg("walk_decay") = 240., py::arg("wait_decay") = 1800., py::arg("diversion") = .5,
+          py::call_guard<py::gil_scoped_release>());
+
     py::class_<park::DayMetricsResult>(m, "DayMetrics")
         .def_readonly("total_parties", &park::DayMetricsResult::total_parties)
         .def_readonly("total_guests", &park::DayMetricsResult::total_guests)

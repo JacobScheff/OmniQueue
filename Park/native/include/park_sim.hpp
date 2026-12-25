@@ -21,6 +21,28 @@ constexpr int kBreakdownRepairMaxSec = 60 * 60;
 constexpr int kMetricsSampleIntervalSec = 300;
 constexpr int kMinDwellSec = 2 * 3600;
 
+// Forecast-only snapshot. Seconds relative to the last observed five-minute tick.
+using RideValues = std::array<double, kNumRides>;
+constexpr int kForecastTicks = 6;
+struct DisruptionSnapshot {
+    RideValues wait_sec;       // Negative for unavailable / unobserved destinations.
+    RideValues prior_sec;      // Last pre-outage wait, negative without a recent onset.
+    RideValues elapsed_sec;
+    RideValues background;     // Offered load as a fraction of service capacity.
+    RideValues attraction;
+    std::array<RideValues, kNumRides> walk_sec;
+    std::array<RideValues, kForecastTicks> reopen_hazard;
+};
+struct DisruptionResult {
+    std::array<RideValues, kForecastTicks> extra_wait_sec{};
+    std::array<RideValues, kForecastTicks> arrivals{};
+    std::array<RideValues, kForecastTicks> walking{};
+    int displaced = 0;
+    int outside = 0;
+};
+DisruptionResult forecast_disruption(const DisruptionSnapshot& state, uint64_t seed,
+                                     double walk_decay, double wait_decay, double diversion);
+
 // Guest feats (rank_route_v1): 0..33 preferences, 34 remaining sharpened pref mass
 // (Σ preference**kPrefRewardExp over unfinished rides), 35 speed/2, 36 time_left,
 // 37 loc, 38 rides_completed, 39 must_do_count/5, 40 at_ride_node, 41 state/16,

@@ -42,6 +42,36 @@ Environment variable: `OMNIQUEUE_BACKEND=auto|native`
 
 The legacy Python DES (`backend="python"`) was removed; build the native extension to run simulations.
 
+## Offline Disneyland outage forecasts
+
+`_park_sim.forecast_disruption(snapshot, seed, walk_decay, wait_decay, diversion)` runs the
+forecast experiment's two short queue scenarios. It leaves the full-day simulator,
+PPO environments and heuristic router unchanged. Build the extension in the same
+Python environment used by the [forecast experiment](../../Wait%20Time%20Predictions/reports/disneyland-hybrid.md).
+
+`DisruptionSnapshot` uses the 34-ride order from `config.RIDES`. Supply the following arrays.
+
+| Field | Units |
+|---|---|
+| `wait_sec`, `prior_sec` | Current wait and last numeric wait before a recent outage. Use −1 for unavailable destinations or absent disruptions respectively. |
+| `elapsed_sec` | Seconds since each first DOWN reading |
+| `background`, `attraction` | Offered demand as a fraction of guest service capacity, and a multiplier on ride popularity |
+| `walk_sec` | Directed 34 × 34 nominal walk seconds, with −1 for missing routes |
+| `reopen_hazard` | Six rows of conditional reopening probabilities by ride at successive five-minute ticks |
+
+Walking and wait decay are in seconds. Diversion is the fraction of displaced parties
+seeking another modeled ride. A seeded stream per source samples repairs, party sizes,
+minimum member speed and destinations. Queue evacuation proceeds one party every four
+seconds. The code integrates common demand in both branches and schedules only the extra
+party arrivals. Each party adds its size divided by guests per second to the service
+clock. Previously arrived parties are assumed to be in the observed backlog. Reset from
+the latest observed state for every call. The caller limits forecasts to the continuous
+operating session.
+
+`DisruptionResult` contains six five-minute rows of cumulative extra arriving parties,
+parties still walking and extra queue seconds. This is a conditional spillover estimate.
+The full-day routing wait formula and its fixed 15-hour day do not enter this path.
+
 ## Benchmark
 
 ```bash
