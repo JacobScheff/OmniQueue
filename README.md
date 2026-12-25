@@ -1,5 +1,7 @@
 # OmniQueue
 
+<!-- GitHub connection test: comment-only update. -->
+
 AI-driven **personal next-ride planner** for theme-park parties. OmniQueue simulates a full Disneyland day (~50k guests, 34 rides, 8:00 AM–11:00 PM) and trains a policy that, for each party, picks the next ride given preferences, must-dos, walk times, and live waits.
 
 The goal is to get preferred and must-do rides done quickly. Wait-time variance across rides is a diagnostic KPI, not the training objective.
