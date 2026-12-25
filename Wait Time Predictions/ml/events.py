@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 V4 = "ride_horizon_v4"
+SPIKE = "ride_spike_v5"
 # Order and scaling are part of the v4 checkpoint format.
 # Slot four was originally dedicated to Fantasmic! at Disneyland. Each
 # park trains independently, so other parks can use it for their main shows.
@@ -94,7 +95,7 @@ def archived_shows(entities, opening_tick):
 
 def load_calendar(dataset_path, park_id, architecture):
     """Local archives are optional. Live snapshots carry their own schedules."""
-    if architecture != V4 or not dataset_path:
+    if architecture not in (V4, SPIKE) or not dataset_path:
         return {}
     path = Path(dataset_path).with_name("event-calendar.json")
     if not path.is_file():
@@ -115,7 +116,7 @@ def with_schedule(day, archived):
 
 def event_slots(day, architecture):
     """None selects the legacy six features. Missing v4 schedules give zeros."""
-    if architecture != V4:
+    if architecture not in (V4, SPIKE):
         return None
     schedule = day.get("event_schedule")
     if (not isinstance(schedule, dict) or not day["timestamps"] or not schedule.get("archive_available", True)

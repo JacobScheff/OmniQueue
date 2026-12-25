@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from ml.data import CLOSED, DOWN, OVERFLOW, REFURBISHMENT, UNKNOWN, VOCAB_SIZE
 from ml.availability import advance_ages, history_ages
-from ml.events import EVENT_WIDTH, V4
+from ml.events import EVENT_WIDTH, SPIKE, V4
 
 
 def select_device(name="auto"):
@@ -406,6 +406,9 @@ class HorizonWaitPredictor(TransitionWaitPredictor):
 
 def build_model(**settings):
     """Reconstruct architecture from checkpoint metadata, including legacy ones."""
+    if settings.get("architecture") == SPIKE:
+        from ml.spikes import SpikePredictor
+        return SpikePredictor(**settings)
     architectures = {"ride_transition_v2": TransitionWaitPredictor, "ride_horizon_v3": HorizonWaitPredictor,
                      V4: HorizonWaitPredictor}
     model = architectures.get(settings.get("architecture"), WaitPredictor)
