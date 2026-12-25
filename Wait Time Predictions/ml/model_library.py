@@ -13,6 +13,7 @@ from ml import config
 from ml.availability import FORECAST_POLICY_VERSION
 from ml.attractions import is_excluded
 from ml.data import TOKEN_LABELS
+from ml.events import SPIKE
 from ml.parks import settings_for
 
 
@@ -42,6 +43,15 @@ def model_name(value):
     if any(ord(character) < 32 for character in value):
         raise ValueError("Model names must be a single line")
     return value.strip()
+
+
+def checkpoint_name(checkpoint, park):
+    """Display the release name without rewriting the published checkpoint bytes."""
+    name = checkpoint.get("run_name")
+    if (name == f"{park.slug} local spike joint" and checkpoint.get("joint")
+            and checkpoint.get("model_config", {}).get("architecture") == SPIKE):
+        return f"{park.name} v5 - Joint spike forecast"
+    return name
 
 
 def best_model_id(identifier):
@@ -306,7 +316,7 @@ class ModelLibrary:
                 train, validation, test = groups
                 cached.update(ready=True, training_days=len(train), validation_days=len(validation), test_days=len(test),
                               first_training_date=min(train) if train else None, last_training_date=max(train) if train else None,
-                              epoch=checkpoint.get("epoch"), run_name=checkpoint.get("run_name"),
+                              epoch=checkpoint.get("epoch"), run_name=checkpoint_name(checkpoint, app.park),
                               copied_from=checkpoint.get("copied_from") if isinstance(checkpoint.get("copied_from"), str) else None,
                               publishable=is_best_checkpoint(checkpoint),
                               selection=checkpoint.get("selection"),

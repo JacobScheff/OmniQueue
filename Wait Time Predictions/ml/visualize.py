@@ -25,6 +25,7 @@ if __package__ in (None, ""):
 
 from ml import config
 from ml.attractions import is_excluded, modeling_day
+from ml.model_library import checkpoint_name
 from ml.parks import PARKS, attraction_locations, get_park
 from ml.data import (
     CLOSED, DOWN, MISSING, OVERFLOW, REFURBISHMENT,
@@ -118,7 +119,7 @@ class Visualizer:
             excluded = [ride["name"] for ride in checkpoint["rides"] if is_excluded(ride)]
             dates = sorted(checkpoint.get("train_dates", []))
             result = {"ready": not excluded, "state": "needs_training" if excluded else "ready",
-                      "run_name": checkpoint.get("run_name"),
+                      "run_name": checkpoint_name(checkpoint, self.park),
                       "training_days": len(dates), "first_training_date": dates[0] if dates else None,
                       "last_training_date": dates[-1] if dates else None,
                       "excluded_attractions": excluded, "message": ""}

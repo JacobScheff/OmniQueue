@@ -10,7 +10,7 @@ import torch
 from ml.attractions import modeling_day, validate_checkpoint_rides
 from ml.data import CLOSED, OVERFLOW, TICK_SECONDS, TOKEN_LABELS, WAIT_STEP, load_dataset
 from ml.model import build_model, select_device
-from ml.events import V4, load_calendar, with_schedule
+from ml.events import SPIKE, V4, load_calendar, with_schedule
 from ml.parks import PARKS, settings_for
 from ml.test import HORIZON_MINUTES, forecast_days, write_report
 
@@ -105,7 +105,7 @@ def compare(settings, baseline, candidate, *, primary_only=False, common_holdout
         model.load_state_dict(cp["model_state"])
         models.append(model.to(device).eval())
     calendar = load_calendar(future_dataset or settings.DATASET, first["park_id"], V4) if any(
-        model.architecture == V4 for model in models) else {}
+        model.architecture in (V4, SPIKE) for model in models) else {}
     daily = {}
     for start in range(0, len(dates), settings.TEST_DAY_BATCH_SIZE):
         keys = dates[start:start + settings.TEST_DAY_BATCH_SIZE]

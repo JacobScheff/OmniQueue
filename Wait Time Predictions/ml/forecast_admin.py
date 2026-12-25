@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ml import config
 from ml.forecast_store import ForecastStore, digest, encode
-from ml.model_library import is_best_checkpoint
+from ml.model_library import checkpoint_name, is_best_checkpoint
 from ml.parks import PARKS, get_park, settings_for
 
 
@@ -50,7 +50,7 @@ def verify_model(path, park, *, samples=config.SAMPLES):
         if len(result["snapshots"]) != 1 or len(result["snapshots"][0]["rides"]) != len(rides):
             raise ValueError("Sample forecast returned unexpected dimensions.")
         return {
-            "park_id": park.id, "name": checkpoint.get("run_name") or "Park wait model",
+            "park_id": park.id, "name": checkpoint_name(checkpoint, park) or "Park wait model",
             "epoch": checkpoint.get("epoch"),
             "architecture": checkpoint["model_config"].get("architecture", "park_gru_v1"),
             "samples": samples, "seed": settings.SEED, "temperature": settings.TEMPERATURE,

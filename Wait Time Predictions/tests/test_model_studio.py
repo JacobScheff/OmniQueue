@@ -17,6 +17,7 @@ import torch
 
 from ml.data import TOKEN_LABELS, load_dataset, save_dataset
 from ml.availability import FORECAST_POLICY_VERSION
+from ml.events import SPIKE
 from ml.lab import ParkLab
 from ml.model_library import model_name, split_preview
 from ml.parks import settings_for
@@ -65,6 +66,27 @@ class ModelStudioTests(unittest.TestCase):
                                                                       "forecast_policy_version": FORECAST_POLICY_VERSION,
                                                                       "checkpoint_size": stat.st_size}), encoding="utf-8")
         return identifier, path
+
+    def test_joint_model_matches_release_name_and_hash_across_lab_views(self):
+        identifier, path = self.saved_run()
+        checkpoint = torch.load(path, weights_only=True)
+        checkpoint.update(run_name="epcot local spike joint", joint=True,
+                          model_config={"architecture": SPIKE})
+        torch.save(checkpoint, path)
+        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+        expected = "EPCOT v5 - Joint spike forecast"
+        catalog = self.lab.catalog("epcot")
+        best = next(m for m in catalog["models"] if m["id"] == identifier)
+        self.assertEqual(best["name"], expected)
+        self.assertTrue(best["test_ready"])
+        ios = self.lab.ios_local_models(self.app)
+        self.assertEqual((ios[0]["name"], ios[0]["sha256"]), (expected, checksum))
+        self.lab.library.activate(self.app, identifier)
+        self.assertEqual(self.app.checkpoint_status()["run_name"], expected)
+        copy = self.lab.library.save_copy(self.app, identifier, "My EPCOT copy")
+        self.lab.library.activate(self.app, copy)
+        self.assertEqual(self.app.checkpoint_status()["run_name"], "My EPCOT copy")
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), checksum)
 
     def test_ios_manager_groups_variants_and_publishes_the_best_run_checkpoint(self):
         first, best = self.saved_run()
