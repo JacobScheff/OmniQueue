@@ -266,7 +266,8 @@ def _prepare_test_day(day, rides, architecture=None):
 
 
 @torch.inference_mode()
-def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=8, horizons=HORIZON_MINUTES):
+def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=8, horizons=HORIZON_MINUTES,
+                  on_probabilities=None):
     """Evaluate a bounded group of independent days together.
 
     V3 and v4 encode all days in one causal, padded forward pass. Origin states are
@@ -274,6 +275,8 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
     Availability decoding stays causal across leads. Only scoring reads future
     targets, and each origin retains its own session and interpolation limits.
     Older architectures retain their existing autoregressive evaluator.
+    For direct models an optional observer receives the day index, lead
+    in minutes, eligible origin indices and the original distributions.
     """
     if batch_size < 1 or horizon_batch_size < 1:
         raise ValueError("Evaluation origin and horizon batch sizes must be positive")
@@ -324,6 +327,7 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
         absent = torch.stack([(prepared[row]["tokens"][:origin + 1] == UNKNOWN).all(0)
                               for row, origin in zip(selected_rows, selected_origins)])
         paths = []
+        by_lead = {}
         for lead_start in range(0, batch_steps, horizon_batch_size):
             lead_end = min(lead_start + horizon_batch_size, batch_steps)
             leads = torch.arange(lead_start + 1, lead_end + 1, device=device)
@@ -332,6 +336,11 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
             if lead_start == 0:
                 logits[:, 0] = first_logits[start:end]
             probabilities = model.direct_probabilities(logits, outage_ages[start:end], leads).cpu()
+            if on_probabilities is not None:
+                for minutes in horizons:
+                    index = minutes // 5 - 1
+                    if lead_start <= index < lead_end:
+                        by_lead[minutes] = probabilities[:, index - lead_start].clone()
             prediction = decode_availability_sequence(probabilities, previous)
             prediction.masked_fill_(locked.unsqueeze(1), REFURBISHMENT)
             prediction.masked_fill_(absent.unsqueeze(1), UNKNOWN)
@@ -349,6 +358,8 @@ def forecast_days(model, days, rides, device, batch_size, *, horizon_batch_size=
                 eligible = day_lengths >= step
                 if step <= batch_steps and eligible.any():
                     eligible_origins = indices[eligible]
+                    if on_probabilities is not None:
+                        on_probabilities(row, minutes, eligible_origins, by_lead[minutes][selected[eligible]])
                     forecasts.append((minutes, eligible_origins, paths[selected[eligible], step - 1],
                                       day["tokens"][eligible_origins + step]))
             offsets = torch.arange(1, batch_steps + 1)
